@@ -30,6 +30,13 @@ Select a website, then **Google & search engines** (under Website tools). The wi
 | Old sitemaps in Search Console | Sitemaps still listed in Search Console that no longer exist on the site |
 | Pages on Google | Google's real status for each page (URL Inspection): how many are on Google and which are not yet |
 
+**Automatic discovery boosters (every live publish, no action needed):**
+- The homepage links to the newest posts. If it doesn't already, Agentic adds a small managed "Latest articles" list. Google re-crawls an indexed homepage often and follows these links.
+- `feed.xml` (Atom) lists the newest posts. It is submitted to Search Console as a second sitemap, and Google's WebSub hub is pinged so the new posts are fetched promptly.
+- The sitemap is resubmitted with fresh `<lastmod>` dates, and IndexNow notifies Bing, Yandex, Naver, Seznam and Yep instantly.
+
+Apps cannot press Search Console's "Request indexing" for normal pages. Google offers no API for it, and the Indexing API is only for job postings and livestreams. These boosters are the supported ways to get new pages found fast.
+
 "Submitted" only means Google was asked. Google first reads the sitemap (hours to days), then crawls and decides whether to index each page (days to weeks). Before every live publish, Agentic adds `<lastmod>` dates to the sitemap (`node lib/seo-agent.mjs sitemap-dates --dir <site>`), so search engines can see which pages changed.
 
 Buttons:

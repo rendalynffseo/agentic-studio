@@ -266,6 +266,8 @@ namespace AgenticStudio {
                 if(live&&siteDomain.Trim()!=""){ // the site's stable IndexNow key must ship with this deploy
                     string keyOrigin=siteDomain.Trim().StartsWith("http",StringComparison.OrdinalIgnoreCase)?siteDomain.Trim():"https://"+siteDomain.Trim();
                     await Task.Run(()=>Studio.RunSeoAgent("indexnow-key","--project",folder,"--origin",keyOrigin));
+                    await Task.Run(()=>Studio.RunSeoAgent("latest-posts","--project",folder,"--origin",keyOrigin,"--blog-path",String.IsNullOrWhiteSpace(blogPath)?"/blog/":blogPath)); // homepage links new posts
+                    await Task.Run(()=>Studio.RunSeoAgent("feed","--project",folder,"--origin",keyOrigin,"--blog-path",String.IsNullOrWhiteSpace(blogPath)?"/blog/":blogPath)); // blog feed for Google
                     await Task.Run(()=>Studio.RunSeoAgent("sitemap-dates","--project",folder)); // tells search engines which pages changed
                     await Task.Run(()=>Studio.RunSeoAgent(90000,"google-prepare","--project",folder,"--origin",keyOrigin)); // lets Agentic add the site to the user's Search Console
                 }

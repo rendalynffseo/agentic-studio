@@ -241,3 +241,30 @@ test('Google progress reports an unread sitemap, old sitemaps and pages not yet 
   assert.match(byId.google_index.detail, /1 of 2 pages are on Google\. Not yet: \/blog\/new\/ \(Google has not found it yet\)\./);
   assert.match(byId.google_index.fix, /Request indexing/);
 });
+
+test('blog feed, WebSub ping and homepage links to new posts', async () => {
+  const {writeFeed, webSubPing, ensureHomepageLatestPosts} = await import('./lib/seo-indexing.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-feed-'));
+  const page = (rel, html, date) => { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), {recursive: true}); fs.writeFileSync(f, html); fs.utimesSync(f, new Date(date), new Date(date)); };
+  page('index.html', '<html><head><title>Site</title></head><body><nav><a href="/blog/">Blog</a></nav><main><h1>Home</h1></main></body></html>', '2026-01-01');
+  page('blog/index.html', '<main><h1>Blog</h1></main>', '2026-01-01');
+  page('blog/old/index.html', '<head><meta name="description" content="Old one"></head><main><h1>Old post</h1></main>', '2026-01-02');
+  page('blog/new/index.html', '<main><h1>New &amp; better</h1></main>', '2026-03-01');
+  page('blog/hidden/index.html', '<head><meta name="robots" content="noindex"></head><main><h1>Hidden</h1></main>', '2026-04-01');
+  assert.deepEqual(writeFeed({dir, origin: 'https://example.com'}), {written: true, entries: 2});
+  const feed = fs.readFileSync(path.join(dir, 'feed.xml'), 'utf8');
+  assert.match(feed, /<link rel="hub" href="https:\/\/pubsubhubbub.appspot.com\/"\/>/);
+  assert.ok(feed.indexOf('blog/new/') < feed.indexOf('blog/old/'), 'newest first');
+  assert.ok(!feed.includes('hidden'), 'noindex posts are left out');
+  fs.writeFileSync(path.join(dir, 'feed.xml'), '<rss>site feed</rss>');
+  assert.equal(writeFeed({dir, origin: 'https://example.com'}).written, false, 'a feed the site ships itself is kept');
+  assert.equal(ensureHomepageLatestPosts({dir, origin: 'https://example.com'}).changed, true);
+  const home = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+  assert.match(home, /<li><a href="\/blog\/new\/">New &amp; better<\/a><\/li>\n<li><a href="\/blog\/old\/">Old post<\/a><\/li>\n<\/ul>\n<\/section>\n<!-- agentic:latest-posts:end -->\n<\/main>/);
+  assert.equal(ensureHomepageLatestPosts({dir, origin: 'https://example.com'}).changed, false, 'running again changes nothing');
+  let sent;
+  const ping = await webSubPing({feedUrl: 'https://example.com/feed.xml', fetchImpl: async (url, options) => { sent = {url, body: String(options.body)}; return {status: 204, ok: true}; }});
+  assert.equal(ping.submitted, true);
+  assert.equal(sent.url, 'https://pubsubhubbub.appspot.com/');
+  assert.match(sent.body, /hub\.mode=publish&hub\.url=https%3A%2F%2Fexample\.com%2Ffeed\.xml/);
+});
