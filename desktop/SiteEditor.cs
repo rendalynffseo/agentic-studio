@@ -304,6 +304,22 @@ namespace AgenticStudio
             // Old task without a baseline: only blog/sitemap files are ticked by default.
             var legacy=WebsiteCopy.Changes(blogTask,website,null,"blog",false);
             if(legacy.Any(c=>c.Path=="index.html"&&c.Apply))throw new Exception("A legacy task would overwrite the homepage by default.");
+            // Preview-only build -> production ready (real signup link, preview notice removed, indexing allowed).
+            string preview=Path.Combine(scratch,"w-preview");
+            put(preview,"index.html","<html><head><meta name=\"robots\" content=\"noindex, nofollow\"><link rel=\"canonical\" href=\"https://example.com/\"></head><body><main>"+
+                "<a href=\"#signup-preview\" class=\"btn\" data-agentic-signup-preview aria-describedby=\"signup-status\">Sign up</a>"+
+                "<p id=\"signup-status\" class=\"hero__note\">The Sign up link opens a preview notice.</p>"+
+                "<section id=\"signup-preview\" tabindex=\"-1\"><h2>Preview</h2><p></p></section><p>Real copy.</p></main></body></html>",1);
+            put(preview,"sitemap.xml","<urlset></urlset>",1);
+            put(preview,"robots.txt","User-agent: *\nDisallow: /\n",1);
+            int changed;
+            var review=MakeProductionReady(preview,"https://example.com/register?ref=a&b=1",out changed);
+            string fixedHome=File.ReadAllText(Path.Combine(preview,"index.html"));
+            if(changed!=2||review.Count!=0||fixedHome.Contains("data-agentic-signup-preview")||fixedHome.Contains("noindex")||fixedHome.Contains("signup-preview")||
+                fixedHome.Contains("signup-status")||!fixedHome.Contains("<a href=\"https://example.com/register?ref=a&amp;b=1\" class=\"btn\">Sign up</a>")||
+                !fixedHome.Contains("Real copy.")||File.ReadAllText(Path.Combine(preview,"robots.txt"))!="User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n")
+                throw new Exception("Making a preview build production-ready failed: "+fixedHome);
+            CheckProduction(preview,"/blog/");
         }
 
         // A blog article page: inside a blog/ or posts/ folder, not the blog list itself or tag/category/paging pages.
@@ -1857,6 +1873,45 @@ namespace AgenticStudio
             source.SelectedText = markup.Text;
             source.Focus();
             status.Text = "Widget inserted. Save the file to apply it.";
+        }
+
+        // Turn a preview-only build into a publishable one: point temporary Sign up buttons at the real signup link
+        // (when given), remove the preview notice, and lift the preview noindex / robots.txt block.
+        // Returns pages whose own text still talks about the preview, for the owner to review.
+        internal static List<string> MakeProductionReady(string project,string signupUrl,out int changedFiles) {
+            changedFiles=0;
+            var review=new List<string>();
+            string encoded=signupUrl==null?null:System.Net.WebUtility.HtmlEncode(signupUrl);
+            foreach(string path in SiteFiles(project).Where(p=>Regex.IsMatch(p,@"\.html?$",RegexOptions.IgnoreCase))) {
+                string html=File.ReadAllText(path), before=html;
+                if(encoded!=null) {
+                    html=Regex.Replace(html,@"<a\b[^>]*\sdata-agentic-signup-preview(?:=(?:""[^""]*""|'[^']*'|[^\s>]*))?[^>]*>",tag=>{
+                        string t=Regex.Replace(tag.Value,@"\sdata-agentic-signup-preview(?:=(?:""[^""]*""|'[^']*'|[^\s>]*))?","",RegexOptions.IgnoreCase);
+                        t=Regex.Replace(t,@"\saria-describedby=(?:""signup-status""|'signup-status')","",RegexOptions.IgnoreCase);
+                        t=Regex.Replace(t,@"\shref=(?:""[^""]*""|'[^']*'|[^\s>]+)"," href=\""+encoded+"\"",RegexOptions.IgnoreCase);
+                        return t.Contains(" href=")?t:t.Insert(2," href=\""+encoded+"\"");
+                    },RegexOptions.IgnoreCase);
+                    html=Regex.Replace(html,@"<section\b[^>]*\bid=(?:""signup-preview""|'signup-preview')[^>]*>[\s\S]*?</section\s*>\s*","",RegexOptions.IgnoreCase);
+                    html=Regex.Replace(html,@"<(p|div|span)\b[^>]*\bid=(?:""signup-status""|'signup-status')[^>]*>[\s\S]*?</\1\s*>\s*","",RegexOptions.IgnoreCase);
+                }
+                if(!Regex.IsMatch(html,@"<a\b[^>]*\sdata-agentic-signup-preview",RegexOptions.IgnoreCase))
+                    html=Regex.Replace(html,@"<meta\b(?=[^>]*\bname=[""']?robots)[^>]*\b(?:noindex|nofollow)\b[^>]*>\s*","",RegexOptions.IgnoreCase);
+                if(html!=before){File.WriteAllText(path,html);changedFiles++;}
+                string text=Regex.Replace(Regex.Replace(html,@"<(script|style)\b[\s\S]*?</\1\s*>|<[^>]+>"," ",RegexOptions.IgnoreCase),@"\s+"," ");
+                if(Regex.IsMatch(text,@"preview notice|preview-only|registration is (?:not )?(?:unavailable|available here)|signup preview",RegexOptions.IgnoreCase))
+                    review.Add(path.Substring(project.Length+1).Replace('\\','/'));
+            }
+            string robots=Path.Combine(project,"robots.txt");
+            if(File.Exists(robots)&&Regex.IsMatch(File.ReadAllText(robots),@"^\s*Disallow:\s*/\s*$",RegexOptions.Multiline|RegexOptions.IgnoreCase)) {
+                string sitemap="";
+                Uri canonical;
+                string home=Path.Combine(project,"index.html");
+                if(File.Exists(Path.Combine(project,"sitemap.xml"))&&File.Exists(home)&&Uri.TryCreate(SitePageField.PageCanonical(File.ReadAllText(home)),UriKind.Absolute,out canonical))
+                    sitemap="\nSitemap: "+canonical.GetLeftPart(UriPartial.Authority)+"/sitemap.xml";
+                File.WriteAllText(robots,"User-agent: *\nAllow: /"+sitemap+"\n");
+                changedFiles++;
+            }
+            return review;
         }
 
         internal static void CheckProduction(string project,string blogPath="/blog/")

@@ -27,7 +27,9 @@ namespace AgenticStudio {
         readonly CheckBox productionConsent = new CheckBox { Content="Yes, update my real website now." };
         readonly RadioButton preview = new RadioButton { Content="Test link first · a private preview only you see", IsChecked=true };
         readonly RadioButton production = new RadioButton { Content="Live · update my real website" };
-        readonly StackPanel connectControls = new StackPanel(), resultPanel = new StackPanel();
+        readonly StackPanel connectControls = new StackPanel(), resultPanel = new StackPanel(), fixPanel = new StackPanel();
+        readonly TextBox signupBox = new TextBox { Padding=new Thickness(7), Margin=new Thickness(0,4,0,6), MaxLength=500 };
+        TextBlock fixText; Button fixButton; bool signupFix;
         readonly Button deploy, link, createProject, switchToPreview, reload, signIn, open, copy;
         readonly ProgressBar progress = new ProgressBar { Height=4, IsIndeterminate=true, Visibility=Visibility.Collapsed };
         Project linked;
@@ -102,6 +104,18 @@ namespace AgenticStudio {
             body.Children.Add(productionConsent);
             readiness=Note("",muted);
             body.Children.Add(readiness);
+            // One-click fix for preview-only builds: real signup link + let search engines in.
+            fixText=Note("",ink);
+            fixPanel.Children.Add(fixText);
+            fixPanel.Children.Add(signupBox);
+            AutomationProperties.SetName(signupBox,"Your real sign-up link");
+            fixButton=button("Fix it and get ready to publish",delegate { FixForProduction(); });
+            fixButton.HorizontalAlignment=HorizontalAlignment.Left;
+            fixButton.Background=gold; fixButton.Foreground=panel;
+            fixPanel.Children.Add(fixButton);
+            fixPanel.Margin=new Thickness(0,6,0,6);
+            fixPanel.Visibility=Visibility.Collapsed;
+            body.Children.Add(fixPanel);
             switchToPreview=button("Switch to Preview",delegate {preview.IsChecked=true;});
             switchToPreview.HorizontalAlignment=HorizontalAlignment.Left;
             switchToPreview.Margin=new Thickness(0,6,0,0);
@@ -174,15 +188,59 @@ namespace AgenticStudio {
                 IsProduction?"Publishing live updates your real website (Vercel project "+linked.Name+").":"A test link is a private copy for checking. Your real website does not change.";
             if(CanCreateProject&&!IsProduction)readiness.Text="Create project & preview will create "+suggested+" in "+loadedScope+".";
             if(IsProduction) {
+                fixPanel.Visibility=Visibility.Collapsed;
                 try { SiteEditor.CheckProduction(folder,blogPath); }
                 catch(Exception error) {
                     readiness.Text=(linked==null?"":"Vercel is connected. ")+error.Message;
+                    signupFix=error.Message.Contains("temporary signup link");
+                    if(signupFix||error.Message.Contains("indexing directives")) {
+                        readiness.Text=(linked==null?"":"Vercel is connected. ")+(signupFix
+                            ?"This website was built as a private preview: its Sign up button opens a placeholder, and search engines are told to stay away."
+                            :"This website is still marked \"don't show in search engines\" from its preview.");
+                        fixText.Text=signupFix?"Paste your real sign-up link (it starts with https://). Agentic points every Sign up button to it, removes the preview notice and lets search engines in.":
+                            "Agentic can remove the preview's \"don't show in search engines\" marks so Google can index your website.";
+                        signupBox.Visibility=signupFix?Visibility.Visible:Visibility.Collapsed;
+                        if(signupFix&&signupBox.Text=="")signupBox.Text=SavedSignupUrl();
+                        fixButton.Content=signupFix?"Use this link and get ready to publish":"Let search engines index this website";
+                        fixButton.IsEnabled=!busy;
+                        fixPanel.Visibility=Visibility.Visible;
+                    }
                     switchToPreview.Visibility=Visibility.Visible;
                     switchToPreview.IsEnabled=!busy;
                     deploy.IsEnabled=false;
                 }
                 deploy.IsEnabled=deploy.IsEnabled&&productionConsent.IsChecked==true;
             }
+        }
+
+        string SavedSignupUrl() {
+            try { return Data.Get(Data.Read(Path.Combine(jobDirectory,"brief.json")),"signup_url"); } catch { return ""; }
+        }
+
+        void FixForProduction() {
+            string url=null;
+            if(signupFix) {
+                url=signupBox.Text.Trim();
+                Uri address;
+                if(!Uri.TryCreate(url,UriKind.Absolute,out address)||address.Scheme!="https"||address.IsLoopback||address.UserInfo!=""||!address.Host.Contains(".")) {
+                    fixText.Text="Enter the full sign-up link, starting with https:// (for example https://example.com/register).";
+                    signupBox.Focus();
+                    return;
+                }
+                url=address.AbsoluteUri;
+            }
+            int changed;
+            var review=SiteEditor.MakeProductionReady(folder,url,out changed);
+            if(url!=null) {
+                try {
+                    string briefFile=Path.Combine(jobDirectory,"brief.json");
+                    var brief=Data.Read(briefFile); brief["signup_url"]=url; Data.Save(briefFile,brief);
+                } catch { }
+            }
+            UpdateButtons();
+            feedback.Text="Done: "+changed+" file(s) updated."+(review.Count>0
+                ?" Please read these pages before publishing, because their text still mentions the preview: "+String.Join(", ",review)+" (Edit website)."
+                :" Your website is ready to publish live.");
         }
 
         async Task CheckConnection() {
@@ -383,13 +441,17 @@ namespace AgenticStudio {
                 .OrderBy(item=>item.Name,StringComparer.OrdinalIgnoreCase).ToList();
         }
 
+        // Vercel may print other lines besides the deployment link; take the last line that is exactly a *.vercel.app link.
         static string DeploymentUrl(string output) {
-            Uri url;
-            if(!Uri.TryCreate(output.Trim(),UriKind.Absolute,out url)||url.Scheme!="https"||!url.IsDefaultPort||
-                url.UserInfo!=""||!url.Host.EndsWith(".vercel.app",StringComparison.OrdinalIgnoreCase)||url.AbsolutePath!="/"||
-                url.Query!=""||url.Fragment!="")
-                throw new InvalidOperationException("Vercel did not return a verified deployment link. Check the Vercel dashboard before retrying.");
-            return url.GetLeftPart(UriPartial.Authority);
+            foreach(string line in (output??"").Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Reverse()) {
+                string candidate=Regex.Replace(line.Trim(),@"^(?:Production|Preview|Deployment|Inspect|Ready|✅)?[:\s]*","",RegexOptions.IgnoreCase);
+                Uri url;
+                if(Uri.TryCreate(candidate,UriKind.Absolute,out url)&&url.Scheme=="https"&&url.IsDefaultPort&&
+                    url.UserInfo==""&&url.Host.EndsWith(".vercel.app",StringComparison.OrdinalIgnoreCase)&&url.AbsolutePath=="/"&&
+                    url.Query==""&&url.Fragment==""&&!url.Host.StartsWith("vercel.app",StringComparison.OrdinalIgnoreCase))
+                    return url.GetLeftPart(UriPartial.Authority);
+            }
+            throw new InvalidOperationException("Vercel did not send back the website link, so Agentic cannot confirm the publish. Open vercel.com → your project → Deployments to see whether it finished, then try again.");
         }
 
         static string Run(string command,string directory,int timeout) {
@@ -441,8 +503,11 @@ namespace AgenticStudio {
             if(empty.Count!=0||scope!="new-team"||ProjectSlug(" MagicJili & Blog ")!="magicjili-blog")
                 throw new Exception("New project name or Vercel team detection failed.");
             if(projects.Count!=1||projects[0].Scope!="existing-team"||
-                DeploymentUrl("https://example-build.vercel.app\n")!="https://example-build.vercel.app")
+                DeploymentUrl("https://example-build.vercel.app\n")!="https://example-build.vercel.app"||
+                DeploymentUrl("Vercel CLI 48.1.0\nUploading...\nhttps://example-two.vercel.app\n")!="https://example-two.vercel.app")
                 throw new Exception("Vercel project or URL parsing failed.");
+            try { DeploymentUrl("Deployed to https://example.vercel.app/path then"); throw new Exception("Accepted a link inside other text."); }
+            catch(InvalidOperationException) { }
             try { DeploymentUrl("https://vercel.app.example.org/"); }
             catch(InvalidOperationException) { return "PASS: Vercel project listing and deploy URL validation."; }
             throw new Exception("Accepted an invalid deployment URL.");
