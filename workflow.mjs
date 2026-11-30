@@ -7,6 +7,7 @@ import {recommendTemplate,applySelectionToBrief,loadTemplateLibrary} from './lib
 import {normalizeUserContent,activeUserContent,prepareUserContent,validatePlacementMap,verifyUserContent,saveUserContent} from './lib/user-content.mjs';
 
 import {teamTasks,agentPrompt} from './lib/agent-team.mjs';
+import {homepageWordRange,checkSite} from './lib/voice-check.mjs';
 const now = () => new Date().toISOString();
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 function save(file, value) {
@@ -22,6 +23,74 @@ function evidence(job, value) {
   const stat = fs.statSync(file);
   requireThat(stat.isFile() && stat.size > 0, `Missing or empty evidence: ${value}`);
   return file;
+}
+// Human-voice gate (briefs with writing_voice "human"): QA must save a passing voice-check report,
+// and the workflow re-runs the check on the built site so the report cannot be hand-written.
+function validateVoice(job, brief, task, data) {
+  if (task.agent !== 'qa-agent' || brief.writing_voice !== 'human' ||
+      !((brief.homepage_scope ?? 'build') === 'build' || brief.blog_enabled === true)) return;
+  const reportPath = 'artifacts/voice-check.json';
+  requireThat(data.outputs.includes(reportPath), `Include the human voice check: run node lib/voice-check.mjs --dir <built site> --job <job> and list ${reportPath}`);
+  const report = read(evidence(job, reportPath));
+  requireThat(report?.tool === 'voice-check' && typeof report.dir === 'string' && report.dir, 'voice-check.json must come from lib/voice-check.mjs');
+  requireThat(fs.existsSync(report.dir), `The checked site folder no longer exists: ${report.dir}`);
+  const fresh = checkSite({dir: report.dir, brief});
+  const failing = fresh.pages.filter(p => !p.passed);
+  requireThat(fresh.pages.length > 0, 'The voice check found no homepage or blog posts in the checked folder');
+  if (failing.length) throw new Error(`Human voice check failed on ${failing.map(p => p.route).join(', ')}: ${failing[0].issues.filter(i => i.severity === 'error').map(i => i.message).slice(0, 3).join(' ')} See artifacts/voice-check.md.`);
+  if ((brief.homepage_scope ?? 'build') === 'build') requireThat(fresh.pages.some(p => p.route === '/'), 'The voice check must include the homepage');
+}
+function validateBlogKeyword(job, brief, task) {
+  const keyword = typeof brief.blog_keyword === 'string' ? brief.blog_keyword.trim() : '';
+  if (brief.blog_enabled !== true || !keyword ||
+      !['blog-planning-agent', 'qa-agent'].includes(task.agent) ||
+      (task.agent === 'qa-agent' && brief.workflow_team !== 'specialist')) return;
+  const parts = keyword.split(/\s+/u).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const match = new RegExp(`(?<![\\p{L}\\p{N}])${parts.join('\\s+')}(?![\\p{L}\\p{N}])`, 'iu');
+  const plan = read(evidence(job, 'artifacts/blog-plan.json'));
+  requireThat(Array.isArray(plan.posts) && plan.posts.length === Number(brief.blog_post_count),
+    'The blog plan must contain the requested number of posts');
+  const files = new Set();
+  for (const [index, post] of plan.posts.entries()) {
+    requireThat(post && typeof post.title === 'string' && match.test(post.title) &&
+      typeof post.primary_query === 'string' && match.test(post.primary_query),
+    `Blog post ${index + 1} must use "${keyword}" in the title and primary search query`);
+    if (task.agent !== 'qa-agent') continue;
+    const page = evidence(job, post.output_file);
+    requireThat(/\.html?$/i.test(page) && !files.has(page), 'Each planned blog post needs its own built HTML file');
+    files.add(page);
+    const html = fs.readFileSync(page, 'utf8').replace(/<!--[^]*?-->|<(script|style|template)\b[^>]*>[^]*?<\/\1\s*>/gi, '');
+    const heading = html.match(/<h1\b[^>]*>([^]*?)<\/h1\s*>/i)?.[1] ?? '';
+    const normalize = value => value.replace(/<[^>]*>/g, '').replace(/&nbsp;|&#160;|&#xA0;/gi, ' ').replace(/&amp;/gi, '&');
+    const main = html.match(/<(main|article)\b[^>]*>([^]*?)<\/\1\s*>/i)?.[2] ?? '';
+    const paragraphs = [...main.matchAll(/<p\b[^>]*>([^]*?)<\/p\s*>/gi)];
+    requireThat(match.test(normalize(heading)) && paragraphs.some(paragraph => match.test(normalize(paragraph[1]))),
+      `Built blog post ${index + 1} must use "${keyword}" in its main heading and article copy`);
+  }
+}
+function validateIndexing(job, task, data) {
+  const required = task.required_outputs || [];
+  if (required.includes('artifacts/seo-audit.json')) {
+    const audit = read(evidence(job, 'artifacts/seo-audit.json'));
+    requireThat(audit.tool === 'seo-agent' && typeof audit.generated_at === 'string', 'Run node lib/seo-agent.mjs audit to produce artifacts/seo-audit.json');
+    requireThat(audit.passed === true, `SEO audit has ${audit.errors?.length ?? 'unknown'} blocking errors; fix them and re-run the audit`);
+    requireThat(audit.mode === 'production' || (typeof data.indexing_blocker === 'string' && data.indexing_blocker.trim()),
+      'A preview-mode SEO audit requires an indexing_blocker explaining what prevents a production release');
+  }
+  if (required.includes('artifacts/indexing-report.json')) {
+    const report = read(evidence(job, 'artifacts/indexing-report.json'));
+    requireThat(['submitted', 'ready_pending_deployment', 'blocked'].includes(report.status), 'Indexing report status must be submitted, ready_pending_deployment or blocked');
+    requireThat(typeof report.notes === 'string' && report.notes.trim(), 'Indexing report needs notes explaining its status');
+    if (report.status !== 'ready_pending_deployment') {
+      const live = read(evidence(job, report.live_check_evidence));
+      requireThat(live.tool === 'seo-agent' && Array.isArray(live.results), 'Indexing report needs a seo-agent live-check evidence file');
+    }
+    if (report.status === 'submitted') {
+      const submission = read(evidence(job, report.submission_evidence));
+      requireThat(submission.tool === 'seo-agent' && submission.dry_run === false && submission.submissions?.some(s => s.submitted === true),
+        'A submitted status requires a non-dry-run seo-agent submission accepted by at least one engine');
+    }
+  }
 }
 export function validate(job, task) {
   const file = evidence(job, task.artifact);
@@ -39,6 +108,32 @@ export function validate(job, task) {
   }
   for(const required of task.required_outputs||[]){requireThat(data.outputs.includes(required),`Include required role output: ${required}`);evidence(job,required);}
   const brief = read(path.join(job, 'brief.json'));
+  validateBlogKeyword(job, brief, task);
+  validateIndexing(job, task, data);
+  if (task.agent === 'qa-agent' && brief.homepage_scope === 'build') {
+    const reportPath = 'artifacts/homepage-qa.json';
+    requireThat(data.outputs.includes(reportPath), `Include homepage QA output: ${reportPath}`);
+    const reportFile = evidence(job, reportPath);
+    const report = read(reportFile);
+    const range = homepageWordRange(brief);
+    requireThat(Number.isInteger(report?.word_count) && report.word_count >= range.min && report.word_count <= range.max,
+      `Homepage must contain between ${range.min} and ${range.max} words of main content`);
+    for (const [section, fields] of Object.entries({
+      image: ['source', 'alt', 'evidence'],
+      cta: ['label', 'destination', 'event', 'evidence'],
+      flow: ['desktop_evidence', 'mobile_evidence'],
+    })) {
+      for (const field of fields) {
+        const value = report[section]?.[field];
+        requireThat(typeof value === 'string' && value.trim(), `Homepage QA needs ${section}.${field}`);
+        if (field.endsWith('evidence')) {
+          const checkFile = evidence(job, value);
+          requireThat(checkFile !== reportFile && checkFile !== file, 'Homepage checks need separate saved evidence');
+        }
+      }
+    }
+  }
+  validateVoice(job, brief, task, data);
   if (['06','07','09'].includes(task.id) && activeUserContent(brief).length) {
     requireThat(data.user_content, 'Supplied content needs source and placement evidence');
     const snapshot = read(evidence(job, data.user_content.source_evidence));
@@ -103,9 +198,13 @@ export function run(argv) {
     const brief = read(args.brief);
     requireThat(!brief.workflow_team||['classic','specialist'].includes(brief.workflow_team),'workflow_team must be classic or specialist');
     requireThat(brief && typeof brief.project_name === 'string' && brief.project_name.trim() && typeof brief.request === 'string' && brief.request.trim(), 'Brief needs project_name and request');
+    const homepageScope = brief.homepage_scope ?? 'build';
+    requireThat(['build','preserve'].includes(homepageScope), 'homepage_scope must be build or preserve');
+    homepageWordRange(brief);
+    requireThat(brief.writing_voice === undefined || ['human','off'].includes(brief.writing_voice), 'writing_voice must be human or off');
     requireThat(!fs.existsSync(job) || fs.readdirSync(job).length === 0, 'Use a new or empty job directory');
     const selection = recommendTemplate(brief);
-    const selectedBrief = {...applySelectionToBrief(brief, selection),...normalizeUserContent(brief)};
+    const selectedBrief = {...applySelectionToBrief(brief, selection),...normalizeUserContent(brief),homepage_scope:homepageScope};
     fs.mkdirSync(path.join(job, 'artifacts'), {recursive: true});
     save(path.join(job, 'brief.json'), selectedBrief);
     save(path.join(job, 'artifacts/template-selection.json'), selection);

@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker} from './lib/desktop-worker.mjs';
+import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker,draftHomepage,openWebsitePreview} from './lib/desktop-worker.mjs';
 
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'desktop-worker-')),job=path.join(root,'jobs','test');fs.mkdirSync(path.join(root,'desktop'),{recursive:true});
@@ -23,7 +23,7 @@ function fakeEngine(fixture,{complete=true,forge=false,onStarted}={}){
   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();let prompt='';child.stdin.on('data',data=>prompt+=data);
   child.stdin.on('finish',()=>setImmediate(()=>{
    const task=fixture.state().tasks.find(t=>t.status==='running');assert.ok(task,'Desktop claims the assigned role before launch');assert.ok(prompt.includes(task.agent));assert.ok(prompt.includes('already claimed'));
-   onStarted?.();
+   onStarted?.(child);
    if(complete){const evidence='artifacts/'+task.id+'-actual-output.md';fs.writeFileSync(path.join(fixture.job,evidence),'Output created by the simulated engine process.');fs.writeFileSync(path.join(fixture.job,task.artifact),JSON.stringify({stage_id:task.id,agent:task.agent,summary:'Fixture work',handoff:'Next queued role',decisions:[],assumptions:[],sources:[],outputs:[evidence],checks:[{name:'Fixture output',passed:true,evidence}],limitations:[]}));
     const result=spawnSync(process.execPath,[path.join(fixture.root,'workflow.mjs'),'complete','--job',fixture.job,'--agent',task.agent],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);
     if(forge)fs.unlinkSync(path.join(fixture.job,evidence));
@@ -36,8 +36,129 @@ function fakeEngine(fixture,{complete=true,forge=false,onStarted}={}){
 test('desktop starts separate role processes and advances only verified completed tasks',async()=>{
  const f=fixture(),events=[];let calls=0;try{await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch:fakeEngine(f,{onStarted:()=>calls++})});assert.equal(calls,2);assert.ok(f.state().tasks.every(t=>t.status==='done'));assert.equal(events.at(-1).status,'complete');assert.ok(!fs.existsSync(path.join(f.root,'desktop/worker-runtime.lock')));}finally{f.cleanup();}
 });
+test('homepage drafts use the read-only engine and reject overlong responses',async()=>{
+ const f=fixture();
+ try {
+  const engine=path.join(f.root,'fake-engine.exe');
+  fs.writeFileSync(engine,'fixture');
+  fs.writeFileSync(path.join(f.root,'desktop','worker-settings.json'),JSON.stringify({engine_path:engine}));
+  let draft={seo:{query:'Example topic',intent:'Understand the example',title:'Example page',description:'Read the example.'},
+   sections:[{heading:'First section',paragraphs:['Useful copy']}]};
+  let expectedModel='';
+  const launch=(binary,args,options,done)=>{
+   assert.equal(binary,engine);
+   assert.equal(args[args.indexOf('--sandbox')+1],'read-only');
+   assert.ok(!args.includes('--search'));
+   if(expectedModel)assert.equal(args[args.indexOf('--model')+1],expectedModel);
+   else assert.ok(!args.includes('--model'));
+   const stdin=new PassThrough();
+   let prompt='';
+   stdin.on('data',buffer=>prompt+=buffer.toString());
+   stdin.on('finish',()=>{
+    assert.match(prompt,/existing paragraph/);
+    assert.match(prompt,/descriptive H2 headings/);
+    assert.match(prompt,/"query":"Example topic"/);
+    done(null,JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(draft)}}));
+   });
+   return {stdin};
+  };
+  const request={site:'Test',content:'An existing paragraph',guidance:'Expand the offer',maxWords:4,query:'Example topic'};
+  assert.deepEqual(await draftHomepage(request,f.root,launch),draft);
+  await assert.rejects(draftHomepage({...request,maxWords:3},f.root,launch),/word limit/);
+  await assert.rejects(draftHomepage({...request,minWords:2000,maxWords:5000},f.root,launch),/too short/);
+  expectedModel='organization/example-model';
+  assert.deepEqual(await draftHomepage({...request,model:expectedModel},f.root,launch),draft);
+  await assert.rejects(draftHomepage({...request,model:'--override'},f.root,launch),/valid model ID/);
+  draft={...draft,sections:[{heading:'Detailed guide',paragraphs:Array(5).fill(('word '.repeat(900)).trim())}]};
+  assert.deepEqual(await draftHomepage({...request,model:expectedModel,minWords:4000,maxWords:5000},f.root,launch),draft);
+  // Keywords to include: reported per keyword, plus human-voice findings on the draft.
+  const checked=await draftHomepage({...request,model:expectedModel,minWords:4000,maxWords:5000,keywords:['word word','missing phrase']},f.root,launch);
+  assert.deepEqual(checked.sections,draft.sections);
+  assert.deepEqual(checked.checks.keywords.map(k=>[k.keyword,k.count>0]),[['Example topic',false],['word word',true],['missing phrase',false]]);
+  assert.equal(typeof checked.checks.voice.passed,'boolean');
+  await assert.rejects(draftHomepage({...request,keywords:Array(16).fill('x')},f.root,launch),/15 keywords/);
+  // Blog posts: rewrite or add sections; rewrite is only for posts.
+  const rewritten=await draftHomepage({...request,model:expectedModel,minWords:4000,maxWords:5000,keywords:[],kind:'post',mode:'rewrite'},f.root,launch);
+  assert.deepEqual(rewritten.sections,draft.sections);
+  await assert.rejects(draftHomepage({...request,kind:'homepage',mode:'rewrite'},f.root,launch),/rewrite a blog post/);
+  await assert.rejects(draftHomepage({...request,kind:'page'},f.root,launch),/rewrite a blog post/);
+ } finally { f.cleanup(); }
+});
+
+test('DeepSeek and Gemini use their own APIs and keep keys out of the draft prompt',async()=>{
+ const draft={seo:{query:'Guide',intent:'Find a guide',title:'Quick guide',description:'Review the guide.'},
+  sections:[{heading:'Quick guide',paragraphs:['Review details.'],link:{label:'Read more',destination:'/guide/'}}]};
+ const request={site:'Example',content:'Current copy',guidance:'',maxWords:10,apiKey:'test-provider-key',relatedPages:['/guide/']};
+ const noCodex=()=>assert.fail('External providers must not launch Codex');
+ for(const provider of ['deepseek','gemini']){
+  const model=provider==='deepseek'?'deepseek-v4-pro':'gemini-3.8-flash';
+  const send=async(url,options)=>{
+   assert.equal(options.redirect,'error');
+   assert.ok(!url.includes(request.apiKey)&&!options.body.includes(request.apiKey));
+   if(provider==='deepseek'){
+    assert.equal(url,'https://api.deepseek.com/chat/completions');
+    assert.equal(options.headers.Authorization,'Bearer '+request.apiKey);
+    assert.equal(JSON.parse(options.body).model,model);
+    return Response.json({choices:[{message:{content:JSON.stringify(draft)}}]});
+   }
+   assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent');
+   assert.equal(options.headers['x-goog-api-key'],request.apiKey);
+   assert.equal(JSON.parse(options.body).generationConfig.responseMimeType,'application/json');
+   return Response.json({candidates:[{content:{parts:[{thought:true,text:'ignore'},{text:JSON.stringify(draft)}]}}]});
+  };
+  assert.deepEqual(await draftHomepage({...request,provider,model},workspace,noCodex,send),draft);
+  const withoutUnknownLink=await draftHomepage({...request,provider,model,relatedPages:[]},workspace,noCodex,send);
+  assert.equal(withoutUnknownLink.sections[0].link,undefined);
+  await assert.rejects(draftHomepage({...request,provider,model},workspace,noCodex,
+   async()=>new Response(request.apiKey,{status:401})),error=>error.message.includes('Check the API key')&&!error.message.includes(request.apiKey));
+ }
+});
+
+test('website preview serves the unsaved page and local assets without opening other workspace files',async()=>{
+ const f=fixture(),folder=path.join(f.root,'sites','example-manual');
+ fs.mkdirSync(path.join(folder,'guide'),{recursive:true});
+ fs.writeFileSync(path.join(folder,'guide','index.html'),'<p>Saved page</p>');
+ fs.writeFileSync(path.join(folder,'style.css'),'body{color:black}');
+ fs.writeFileSync(path.join(folder,'.env.local'),'private fixture');
+ let preview;
+ try {
+  preview=await openWebsitePreview(folder,'guide\\index.html','<p>Unsaved edit</p>',f.root);
+  const initial=await fetch(preview.url);
+  assert.equal(await initial.text(),'<p>Unsaved edit</p>');
+  const cookie=initial.headers.get('set-cookie').split(';')[0];
+  const origin=new URL(preview.url).origin;
+  assert.equal((await fetch(origin+'/style.css')).status,403);
+  const headers={cookie};
+  assert.equal(await (await fetch(origin+'/style.css',{headers})).text(),'body{color:black}');
+  assert.equal(await (await fetch(origin+'/guide/',{headers})).text(),'<p>Unsaved edit</p>');
+  assert.equal((await fetch(origin+'/.env.local',{headers})).status,404);
+  assert.equal(fs.readFileSync(path.join(folder,'guide','index.html'),'utf8'),'<p>Saved page</p>');
+ } finally {
+  if(preview){preview.server.close();preview.server.closeAllConnections();}
+  f.cleanup();
+ }
+});
+
 test('a successful engine exit without evidence never completes a role',async()=>{
  const f=fixture();try{await assert.rejects(runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,launch:fakeEngine(f,{complete:false})}),/validated handoff/);assert.equal(f.state().tasks[0].status,'failed');assert.equal(f.state().tasks[1].status,'pending');}finally{f.cleanup();}
+});
+test('worker skips oversized engine records across chunks and keeps reading subsequent output',async()=>{
+ const f=fixture(),events=[];
+ try{
+  await assert.rejects(runWorker({
+   root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:event=>events.push(event),
+   launch:fakeEngine(f,{complete:false,onStarted:child=>{
+    child.stdout.write('a'.repeat(700000));
+    child.stdout.write('b'.repeat(700000));
+    child.stdout.write('discarded suffix\n');
+    child.stdout.write(JSON.stringify({item:{type:'agent_message',text:'z'.repeat(20000)}})+'\n');
+   }})
+  }),/validated handoff/);
+  assert.equal(events.filter(event=>event.message.includes('oversized engine output')).length,1);
+  assert.ok(!events.some(event=>event.message.includes('discarded suffix')));
+  assert.ok(events.some(event=>event.message.endsWith(' [truncated]')&&event.message.length<8300));
+  assert.ok(events.some(event=>event.message==='Role done'));
+ }finally{f.cleanup();}
 });
 test('desktop independently rejects a completed role whose evidence was removed',async()=>{
  const f=fixture();try{await assert.rejects(runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,launch:fakeEngine(f,{forge:true})}));assert.equal(f.state().tasks[0].status,'failed');assert.equal(f.state().tasks[1].status,'pending');}finally{f.cleanup();}

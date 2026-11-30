@@ -1,0 +1,1901 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
+namespace AgenticStudio
+{
+    public sealed class HomepageDraft {
+        public HomepageSection[] sections { get; set; }
+        public HomepageSeo seo { get; set; }
+        public string message { get; set; }
+        public DraftChecks checks { get; set; }
+    }
+    public sealed class DraftChecks {
+        public KeywordUse[] keywords { get; set; }
+        public DraftVoice voice { get; set; }
+    }
+    public sealed class KeywordUse {
+        public string keyword { get; set; }
+        public int count { get; set; }
+    }
+    public sealed class DraftVoice {
+        public bool passed { get; set; }
+        public DraftIssue[] issues { get; set; }
+    }
+    public sealed class DraftIssue {
+        public string severity { get; set; }
+        public string message { get; set; }
+        public string example { get; set; }
+    }
+    public sealed class HomepageSection {
+        public string heading { get; set; }
+        public string[] paragraphs { get; set; }
+        public HomepageLink link { get; set; }
+    }
+    public sealed class HomepageSeo {
+        public string query { get; set; }
+        public string intent { get; set; }
+        public string title { get; set; }
+        public string description { get; set; }
+    }
+    public sealed class HomepageLink {
+        public string label { get; set; }
+        public string destination { get; set; }
+    }
+
+    internal sealed class SiteEditor : Window
+    {
+        static readonly string[] Editable = { ".html", ".htm", ".css", ".js", ".mjs", ".txt", ".xml", ".json", ".svg" };
+        static readonly string[] Images = { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".avif" };
+        readonly string root;
+        readonly ComboBox pages = new ComboBox();
+        readonly TextBox source = new TextBox();
+        readonly TextBox search = new TextBox { Width = 200, MinHeight = 32, ToolTip = "Find text in this file" };
+        readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+        readonly TabControl modes = new TabControl();
+        readonly ScrollViewer formScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        readonly StackPanel form = new StackPanel { Margin = new Thickness(12) };
+        readonly StackPanel document = new StackPanel { MaxWidth=760, Margin=new Thickness(24,18,24,24) };
+        readonly ScrollViewer documentScroll = new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+        readonly StackPanel sections = new StackPanel { Margin = new Thickness(9) };
+        readonly Dictionary<string,StackPanel> sectionPanels = new Dictionary<string,StackPanel>();
+        readonly Dictionary<string,Button> sectionButtons = new Dictionary<string,Button>();
+        readonly Dictionary<SitePageField,TextBox> fields = new Dictionary<SitePageField,TextBox>();
+        readonly List<string> files;
+        readonly Func<string, Action, Button> makeButton;
+        readonly string siteName, contentMode;
+        readonly string keywordSettings;
+        readonly Dictionary<string,object> brief;
+        readonly Button regenerate;
+        readonly Button showPreview;
+        readonly Button addContent;
+        Process previewProcess;
+        bool openingPreview;
+        string file, original, activeSection;
+        bool changing, advanced;
+        int simpleMode;
+
+        internal SiteEditor(string root, string name, Func<string, Action, Button> makeButton, string contentMode="agent",
+            Dictionary<string,object> brief=null,string taskDirectory=null)
+        {
+            this.root = root;
+            this.makeButton = makeButton;
+            this.contentMode=contentMode;
+            this.brief=brief??new Dictionary<string,object>();
+            keywordSettings=taskDirectory==null?null:Path.Combine(taskDirectory,"seo-keywords.json");
+            siteName=name;
+            Title = "Edit website - " + name;
+            Width = 1000;
+            Height = 740;
+            MinWidth = 650;
+            MinHeight = 450;
+            MaxHeight = SystemParameters.WorkArea.Height - 35;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Background = new SolidColorBrush(Color.FromRgb(36, 40, 32));
+            Foreground = Brushes.WhiteSmoke;
+
+            var layout = new DockPanel { Margin = new Thickness(22) };
+            Content = layout;
+            var top = new StackPanel();
+            DockPanel.SetDock(top, Dock.Top);
+            layout.Children.Add(top);
+            top.Children.Add(new TextBlock { Text = "Edit " + name, FontSize = 24, FontWeight = FontWeights.SemiBold });
+            top.Children.Add(new TextBlock {
+                Text = "Pick a page, click any text to change it, then select Save changes. When you are happy, select Publish website to put your changes live.",
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 10)
+            });
+            var choosePage=new Label { Content="Page to edit (homepage first, then pages, then blog posts)", Foreground=Brushes.Wheat, Target=pages,
+                Padding=new Thickness(0,0,0,4) };
+            top.Children.Add(choosePage);
+            files = SiteFiles(root).Where(path => Editable.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+                .Select(path => path.Substring(root.Length + 1)).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
+            var itemTemplate = new DataTemplate();
+            var pageLabel = new FrameworkElementFactory(typeof(TextBlock));
+            pageLabel.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding {
+                Converter = new PageLabelConverter()
+            });
+            itemTemplate.VisualTree = pageLabel;
+            pages.ItemTemplate = itemTemplate;
+            PageLabelConverter.PageHeadings.Clear();
+            foreach (string page in files.Where(IsPage)) {
+                try {
+                    var h1 = Regex.Match(File.ReadAllText(Path.Combine(root, page)), @"<h1\b[^>]*>([\s\S]*?)</h1\s*>", RegexOptions.IgnoreCase);
+                    if (h1.Success) PageLabelConverter.PageHeadings[page] = System.Net.WebUtility.HtmlDecode(Regex.Replace(Regex.Replace(h1.Groups[1].Value, "<[^>]+>", " "), @"\s+", " ")).Trim();
+                } catch (IOException) { }
+            }
+            var labels = new PageLabelConverter();
+            pages.ItemsSource = files.Where(IsPage).OrderBy(PageLabelConverter.Order)
+                .ThenBy(page => (string)labels.Convert(page, null, null, null), StringComparer.CurrentCultureIgnoreCase).ToList();
+            System.Windows.Automation.AutomationProperties.SetName(pages, "Choose a page");
+            pages.SelectionChanged += delegate {
+                if (changing || pages.SelectedItem == null) return;
+                try {
+                    if (ConfirmPending()) { LoadFile((string)pages.SelectedItem); return; }
+                } catch (Exception error) { status.Text = error.Message; }
+                changing = true;
+                pages.SelectedItem = file == null ? null : file.Substring(root.Length + 1);
+                changing = false;
+            };
+            top.Children.Add(pages);
+            var tools = new WrapPanel { Margin = new Thickness(0, 10, 0, 8) };
+            System.Windows.Automation.AutomationProperties.SetName(search, "Find in file");
+            tools.Children.Add(search);
+            tools.Children.Add(makeButton("Find text", FindText));
+            tools.Children.Add(makeButton("Replace page text", ReplacePageText));
+            tools.Children.Add(makeButton("Insert widget", InsertWidget));
+
+            var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            DockPanel.SetDock(footer, Dock.Bottom);
+            layout.Children.Add(footer);
+            footer.Children.Add(status);
+            var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            footer.Children.Add(actions);
+            var save = makeButton("Save changes", Save);
+            save.Background = Brushes.Wheat;
+            save.Foreground = Brushes.DarkSlateGray;
+            actions.Children.Add(save);
+            showPreview=makeButton("Preview in browser",async delegate { await PreviewPage(); });
+            actions.Children.Add(showPreview);
+            regenerate=makeButton("Rewrite homepage with AI",OpenHomepageDraft);
+            actions.Children.Add(regenerate);
+            actions.Children.Add(makeButton("SEO tools",OpenSeoTools));
+            actions.Children.Add(makeButton("Publish website", delegate { Save(); DialogResult = true; }));
+            actions.Children.Add(makeButton("Close", Close));
+            foreach(Button action in actions.Children)action.Margin=new Thickness(0,0,7,4);
+
+            source.AcceptsReturn = true;
+            source.AcceptsTab = true;
+            source.FontFamily = new FontFamily("Consolas");
+            source.FontSize = 15;
+            source.TextWrapping = TextWrapping.Wrap;
+            source.Padding = new Thickness(12);
+            source.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            source.Background = new SolidColorBrush(Color.FromRgb(11, 16, 19));
+            source.Foreground = Brushes.WhiteSmoke;
+            source.CaretBrush = Brushes.WhiteSmoke;
+            source.SpellCheck.IsEnabled = false;
+            System.Windows.Automation.AutomationProperties.SetName(source, "Edit website file");
+            var code = new DockPanel { Margin = new Thickness(8) };
+            DockPanel.SetDock(tools,Dock.Top);
+            code.Children.Add(tools);
+            code.Children.Add(source);
+            tools.Children.Add(makeButton("Open site folder", delegate { Process.Start("explorer.exe", Data.Quote(root)); }));
+            formScroll.Content=form;
+            formScroll.Background=Background;
+            var simple = new DockPanel();
+            var sectionRail=new Border { Background=new SolidColorBrush(Color.FromRgb(49,53,39)),
+                Width=173, Child=new ScrollViewer {Content=sections,VerticalScrollBarVisibility=ScrollBarVisibility.Auto} };
+            DockPanel.SetDock(sectionRail,Dock.Left);
+            simple.Children.Add(sectionRail);
+            simple.Children.Add(formScroll);
+            var contentEditor=new DockPanel { Background=Brushes.Snow };
+            var bannerTools=new WrapPanel { Margin=new Thickness(12,10,12,6) };
+            var headerBanner=makeButton("Header banner · all pages",delegate { ApplySharedBanner(true); });
+            var footerBanner=makeButton("Footer banner · all pages",delegate { ApplySharedBanner(false); });
+            addContent=makeButton("Add to page",OpenContentMenu);
+            headerBanner.Margin=new Thickness(0,0,8,4);
+            footerBanner.Margin=new Thickness(0,0,0,4);
+            addContent.Margin=new Thickness(0,0,8,4);
+            bannerTools.Children.Add(addContent);bannerTools.Children.Add(headerBanner);bannerTools.Children.Add(footerBanner);
+            var callToAction=makeButton("Call-to-action button",OpenCtaWidget);
+            callToAction.Margin=new Thickness(8,0,0,4);
+            bannerTools.Children.Add(callToAction);
+            var branding=makeButton("Site logo & favicon",OpenSiteBranding);
+            branding.Margin=new Thickness(8,0,0,4);
+            bannerTools.Children.Add(branding);
+            DockPanel.SetDock(bannerTools,Dock.Top);
+            contentEditor.Children.Add(bannerTools);
+            documentScroll.Content=document;
+            contentEditor.Children.Add(documentScroll);
+            modes.Background=Background;
+            modes.Margin=new Thickness(0,10,0,0);
+            modes.Items.Add(new TabItem { Header = "Edit text", Content = contentEditor, Foreground=Brushes.DarkSlateGray });
+            modes.Items.Add(new TabItem { Header = "Page settings", Content = simple, Foreground=Brushes.DarkSlateGray });
+            modes.Items.Add(new TabItem { Header = "Advanced (HTML code)", Content = code, Foreground=Brushes.DarkSlateGray });
+            modes.SelectedIndex=0;
+            modes.SelectionChanged += delegate(object sender,SelectionChangedEventArgs e) {
+                if (e.Source!=modes || changing || modes.SelectedIndex<0) return;
+                if(modes.SelectedIndex!=2)simpleMode=modes.SelectedIndex;
+                if((modes.SelectedIndex==2)!=advanced)SwitchMode(modes.SelectedIndex==2);
+                UpdateRegenerate();
+            };
+            layout.Children.Add(modes);
+            Closing += delegate(object sender, System.ComponentModel.CancelEventArgs args) {
+                if(openingPreview) { args.Cancel=true;return; }
+                try { args.Cancel = !ConfirmPending(); }
+                catch (Exception error) { status.Text = error.Message; args.Cancel = true; }
+            };
+            Closed += delegate { StopPreview(); };
+            pages.SelectedItem = "index.html";
+            if (pages.SelectedItem == null && pages.Items.Count > 0) pages.SelectedIndex = 0;
+        }
+
+        sealed class PageLabelConverter : System.Windows.Data.IValueConverter {
+            public object Convert(object value,Type type,object parameter,System.Globalization.CultureInfo culture) {
+                string path=value as string;
+                if (String.Equals(path,"index.html",StringComparison.OrdinalIgnoreCase)) return "Homepage";
+                if (path==null||!IsPage(path)) return path;
+                string label=Path.ChangeExtension(path,null);
+                if (label.EndsWith("\\index",StringComparison.OrdinalIgnoreCase)) label=Path.GetDirectoryName(label);
+                if (String.Equals(label,"blog",StringComparison.OrdinalIgnoreCase)) return "Blog (list of posts)";
+                string heading;
+                if (!PageHeadings.TryGetValue(path,out heading)||heading=="") {
+                    heading=label.Replace('\\','/').Split('/').Last().Replace('-',' ').Replace('_',' ');
+                    heading=heading.Length>0?Char.ToUpperInvariant(heading[0])+heading.Substring(1):heading;
+                }
+                if (heading.Length>70) heading=heading.Substring(0,67).TrimEnd()+"…";
+                return (IsBlogPost(path)?"Blog post: ":"Page: ")+heading;
+            }
+            // Page main headings (h1), so the page list shows real titles.
+            internal static readonly Dictionary<string,string> PageHeadings=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            internal static int Order(string path) {
+                if (String.Equals(path,"index.html",StringComparison.OrdinalIgnoreCase)) return 0;
+                if (IsBlogPost(path)) return 3;
+                string label=Path.ChangeExtension(path,null);
+                if (label.EndsWith("\\index",StringComparison.OrdinalIgnoreCase)) label=Path.GetDirectoryName(label);
+                return String.Equals(label,"blog",StringComparison.OrdinalIgnoreCase)?2:1;
+            }
+            public object ConvertBack(object value,Type type,object parameter,System.Globalization.CultureInfo culture) {
+                return System.Windows.Data.Binding.DoNothing;
+            }
+        }
+
+        // One website per domain: newest edit wins when seeding; a finished task only brings in what it changed.
+        static void WebsiteSelfCheck(string scratch) {
+            Action<string,string,string,int> put=(dir,rel,text,minutesAgo)=>{
+                string p=Path.Combine(dir,rel);Directory.CreateDirectory(Path.GetDirectoryName(p));File.WriteAllText(p,text);
+                File.SetLastWriteTimeUtc(p,DateTime.UtcNow.AddMinutes(-minutesAgo));};
+            string homeTask=Path.Combine(scratch,"w-home"), blogTask=Path.Combine(scratch,"w-blog"), website=Path.Combine(scratch,"w-site");
+            put(homeTask,"index.html","<main>Edited homepage</main>",1);
+            put(homeTask,"about/index.html","<main>About</main>",500);
+            put(blogTask,"index.html","<main>Old homepage</main>",300);
+            put(blogTask,"about/index.html","<main>About</main>",500);
+            put(blogTask,"blog/first/index.html","<main>Post one</main>",200);
+            var from=WebsiteCopy.Seed(website,new[]{homeTask,blogTask,null});
+            if(File.ReadAllText(Path.Combine(website,"index.html"))!="<main>Edited homepage</main>"||!File.Exists(Path.Combine(website,"blog","first","index.html"))||from["index.html"]!=homeTask)
+                throw new Exception("The shared website lost the newest homepage edit or a task's post.");
+            // A new blog task started from the shared website (baseline), then the owner edited the homepage again.
+            var baseline=WebsiteCopy.Manifest(website);
+            string task=Path.Combine(scratch,"w-task");
+            foreach(string f in SiteFiles(website)){string rel=f.Substring(website.Length+1);put(task,rel,File.ReadAllText(f),100);}
+            put(task,"blog/second/index.html","<main>Post two</main>",5);
+            put(task,"blog/index.html","<main>List: one, two</main>",5);
+            put(task,"index.html","<main>Task touched homepage</main>",5);
+            put(website,"index.html","<main>Owner edit after task started</main>",1);
+            var changes=WebsiteCopy.Changes(task,website,baseline,"/blog/",false);
+            var auto=changes.Where(c=>c.Apply).Select(c=>c.Path).OrderBy(p=>p).ToArray();
+            if(String.Join(",",auto)!="blog/index.html,blog/second/index.html"||!changes.Any(c=>c.Path=="index.html"&&c.Kind=="Conflict"&&!c.Apply))
+                throw new Exception("Task changes were not limited to what the task changed: "+String.Join(",",auto));
+            WebsiteCopy.Apply(task,website,auto,website+"-backups");
+            if(File.ReadAllText(Path.Combine(website,"index.html"))!="<main>Owner edit after task started</main>"||
+                File.ReadAllText(Path.Combine(website,"blog","index.html"))!="<main>List: one, two</main>")
+                throw new Exception("Applying a task overwrote the owner's homepage or missed the blog index.");
+            // Old task without a baseline: only blog/sitemap files are ticked by default.
+            var legacy=WebsiteCopy.Changes(blogTask,website,null,"blog",false);
+            if(legacy.Any(c=>c.Path=="index.html"&&c.Apply))throw new Exception("A legacy task would overwrite the homepage by default.");
+        }
+
+        // A blog article page: inside a blog/ or posts/ folder, not the blog list itself or tag/category/paging pages.
+        internal static bool IsBlogPost(string path) {
+            if(path==null||!IsPage(path))return false;
+            string[] parts=path.Replace('/','\\').Split('\\');
+            int blog=Array.FindIndex(parts,p=>Regex.IsMatch(p,@"^(blog|posts|articles|news)$",RegexOptions.IgnoreCase));
+            if(blog<0||blog==parts.Length-1)return false;
+            var rest=parts.Skip(blog+1).ToArray();
+            if(rest.Length==1&&Regex.IsMatch(rest[0],@"^index\.html?$",RegexOptions.IgnoreCase))return false;
+            return !rest.Any(p=>Regex.IsMatch(p,@"^(page|tag|tags|category|categories|author)$",RegexOptions.IgnoreCase));
+        }
+
+        static bool IsPage(string path) {
+            return Regex.IsMatch(Path.GetExtension(path), @"^\.html?$",RegexOptions.IgnoreCase);
+        }
+
+        internal static string SelfCheck() {
+            string result=SitePageField.SelfCheck();
+            string sample=Path.Combine(Path.GetTempPath(),"agentic-editor-"+Guid.NewGuid().ToString("N"));
+            string page=Path.Combine(sample,"index.html");
+            string other=Path.Combine(sample,"about.html");
+            Directory.CreateDirectory(sample);
+            try {
+                File.WriteAllText(page,"<head><title>Sample homepage</title><link rel='canonical' href='https://example.test/'></head>"+
+                    "<body><header><nav><a href='/home'>Home</a><a href='/help'>Help</a></nav></header>"+
+                    "<main><h1>Original heading</h1><a href='/old'>Next</a></main></body>");
+                File.WriteAllText(other,"<head><title>Private fixture</title><meta name='robots' content='noindex'></head>"+
+                    "<body><main><h1>About</h1></main><footer>Footer</footer></body>");
+                var editor=new SiteEditor(sample,"Test site",(label,action)=> {
+                    var button=new Button { Content=label };
+                    button.Click+=delegate { action(); };
+                    return button;
+                });
+                if (editor.advanced || editor.modes.SelectedIndex!=0) throw new Exception("Page editor is not the default.");
+                var inline=editor.document.Children.OfType<TextBox>().First(box=>box.Text=="Original heading");
+                inline.SetCurrentValue(TextBox.TextProperty,"New & clearer");
+                inline.GetBindingExpression(TextBox.TextProperty).UpdateSource();
+                editor.SelectSection("Menu");
+                var secondLink=editor.fields.Single(pair=>pair.Key.Group=="Menu"&&pair.Key.Attribute=="href"&&pair.Key.Value=="/help");
+                if(!editor.fields.Any(pair=>pair.Key.Value=="Help"&&pair.Key.LinkStart==secondLink.Key.LinkStart)||
+                    editor.form.Children.Count!=1||editor.form.Children[0]!=editor.sectionPanels["Menu"])
+                    throw new Exception("The navigation menu did not pair its links or isolate the selected section.");
+                secondLink.Value.Text="/support";
+                editor.SelectSection("Links");
+                if(editor.sectionPanels.Values.Any(panel=>panel.Children.OfType<Label>().Any(label=>Equals(label.Content,"Main heading"))))
+                    throw new Exception("The main heading is duplicated in Page settings.");
+                editor.Save();
+                if (!File.ReadAllText(page).Contains("<h1>New &amp; clearer</h1>")||
+                    !File.ReadAllText(page).Contains("<a href='/support'>Help</a>"))
+                    throw new Exception("Switching sections lost an edit.");
+                editor.fields.Single(pair=>pair.Key.Attribute=="href"&&pair.Key.Value=="/old").Value.Text="/next";
+                editor.modes.SelectedIndex=2;
+                if (!editor.source.Text.Contains("href='/next'")) throw new Exception("Advanced did not show the unsaved field edit.");
+                editor.modes.SelectedIndex=0;
+                editor.Save();
+                if (!File.ReadAllText(page).Contains("href='/next'")) throw new Exception("Switching modes lost the pending edit.");
+                if (editor.regenerate.Visibility!=Visibility.Visible) throw new Exception("The homepage draft action is missing.");
+                string initial=File.ReadAllText(page);
+                var first=new HomepageDraft { sections=new[]{new HomepageSection { heading="First draft", paragraphs=new[]{"Plain < text"} }} };
+                string updated=SitePageField.AddHomepageDraft(initial,first);
+                if(!updated.Contains("Plain &lt; text") || SitePageField.WithoutHomepageDraft(updated)!=initial)
+                    throw new Exception("The draft changed existing homepage content.");
+                var second=new HomepageDraft { sections=new[]{new HomepageSection { heading="New draft", paragraphs=new[]{"Fresh copy."} }} };
+                string regenerated=SitePageField.AddHomepageDraft(updated,second);
+                if(regenerated.Contains("First draft") || !regenerated.Contains("href='/next'"))
+                    throw new Exception("Regenerating duplicated the draft or changed the existing link.");
+                // Blog posts: detection, rewrite keeps title/byline/sources/related, add appends inside the article.
+                if(!IsBlogPost("blog\\my-post\\index.html")||IsBlogPost("blog\\index.html")||IsBlogPost("blog\\tag\\x\\index.html")||IsBlogPost("about\\index.html"))
+                    throw new Exception("Blog post detection is wrong.");
+                string postHtml="<html><head><title>P</title></head><body><nav>Menu</nav><main><nav class=\"crumbs\">Home</nav><h1>Post title</h1>"+
+                    "<p class=\"byline\">Sources checked <time datetime=\"2026-11-17\">Nov 17</time></p><article class=\"prose\"><p>Old intro words here.</p>"+
+                    "<figure><img src=\"/a.webp\" alt=\"A\"></figure><section id=\"old\"><h2>Old section</h2><p>Old body.</p><img src=\"/x.png\" alt=\"x\"><br></section>"+
+                    "<section class=\"article-sources\" id=\"sources\"><h2>Sources</h2><p>Source list</p></section><div class=\"related-guide callout\"><a href=\"/blog/b/\">Next</a></div>"+
+                    "</article><aside>Side</aside></main><footer>F</footer></body></html>";
+                var postDraft=new HomepageDraft { sections=new[]{new HomepageSection { heading="Fresh angle", paragraphs=new[]{"Brand new words for readers."} }} };
+                string rewritten=SitePageField.RewritePost(postHtml,postDraft,1,100);
+                if(rewritten.Contains("Old section")||rewritten.Contains("Old intro")||!rewritten.Contains("Fresh angle")||!rewritten.Contains("Source list")||
+                    !rewritten.Contains("related-guide")||!rewritten.Contains("<figure>")||!rewritten.Contains("Post title")||!rewritten.Contains("<aside>Side</aside>")||
+                    rewritten.IndexOf("Fresh angle")>rewritten.IndexOf("Source list"))
+                    throw new Exception("Rewriting a blog post lost kept blocks or left old body text.");
+                if(SitePageField.RewritePost(rewritten,postDraft,1,100).Split(new[]{"Fresh angle"},StringSplitOptions.None).Length!=2)
+                    throw new Exception("Rewriting a post twice duplicated the body.");
+                string extended=SitePageField.AddHomepageDraft(postHtml,postDraft,1,1000,true);
+                if(!extended.Contains("Old section")||extended.IndexOf("Fresh angle")>extended.IndexOf("</article>"))
+                    throw new Exception("Adding sections to a post did not stay inside the article.");
+                string websiteScratch=Path.Combine(Path.GetTempPath(),"agentic-website-"+Guid.NewGuid().ToString("N"));
+                try { WebsiteSelfCheck(websiteScratch); } finally { if(Directory.Exists(websiteScratch))Directory.Delete(websiteScratch,true); }
+                if(SaveSharedBanner(sample,page,initial,true,"/header.webp","Header image")!=2||
+                    SaveSharedBanner(sample,page,File.ReadAllText(page),false,"/footer.webp","Footer image")!=2)
+                    throw new Exception("The shared banner did not reach every page.");
+                SaveSharedBanner(sample,page,File.ReadAllText(page),true,"/updated.webp","Updated header");
+                foreach(string bannerPage in new[]{page,other}) {
+                    string contents=File.ReadAllText(bannerPage);
+                    if(contents.Contains("/header.webp")||!contents.Contains("/updated.webp")||!contents.Contains("/footer.webp"))
+                        throw new Exception("Replacing the header banner changed the footer or duplicated the banner.");
+                }
+                string aiIndex=editor.BuildAiText(false), aiFull=editor.BuildAiText(true);
+                if(!aiIndex.Contains("[Sample homepage](https://example.test/)")||
+                    !aiFull.Contains("New & clearer")||aiIndex.Contains("Private fixture")||aiFull.Contains("Private fixture"))
+                    throw new Exception("The AI text export did not include the saved public page or exclude noindex pages.");
+                editor.Close();
+                return result + " Direct editing, shared banners, FAQ/schema, and AI text exports passed.";
+            } finally {
+                File.Delete(page);
+                File.Delete(other);
+                Directory.Delete(sample,true);
+            }
+        }
+
+        void SwitchMode(bool showAdvanced) {
+            try {
+                if (showAdvanced) ApplyFields();
+                else if (file!=null&&!IsPage(file)&&!ConfirmPending()) {
+                    changing=true;
+                    modes.SelectedIndex=2;
+                    return;
+                }
+                advanced=showAdvanced;
+                changing=true;
+                pages.ItemsSource=advanced?files:files.Where(IsPage).ToList();
+                if (file!=null&&(!IsPage(file)&&!advanced)) LoadFile("index.html");
+                pages.SelectedItem=file==null?null:file.Substring(root.Length+1);
+                if (!advanced) ShowFields();
+                UpdateRegenerate();
+            } catch (Exception error) {
+                changing=true;
+                modes.SelectedIndex=advanced?2:simpleMode;
+                status.Text=error.Message;
+            } finally { changing=false; }
+        }
+
+        void UpdateRegenerate() {
+            bool post=file!=null&&IsBlogPost(file.Substring(root.Length+1));
+            regenerate.Content=post?"Rewrite post with AI":"Rewrite homepage with AI";
+            regenerate.Visibility=modes.SelectedIndex==0 && file!=null &&
+                (post||String.Equals(file,Path.Combine(root,"index.html"),StringComparison.OrdinalIgnoreCase))
+                ? Visibility.Visible : Visibility.Collapsed;
+            showPreview.IsEnabled=file!=null&&IsPage(file)&&!openingPreview;
+        }
+
+        async Task PreviewPage() {
+            if(openingPreview||file==null||!IsPage(file))return;
+            openingPreview=true;
+            UpdateRegenerate();
+            status.Text="Opening your local preview…";
+            try {
+                string edited=EditedText();
+                if(edited.Length>2*1024*1024)throw new InvalidOperationException("This page is too large to preview.");
+                StopPreview();
+                string relative=file.Substring(root.Length+1);
+                var info=new ProcessStartInfo("node.exe",Data.Quote(Path.Combine(Data.Root,"scripts","desktop-worker.mjs"))+
+                    " preview-site "+Data.Quote(root)+" "+Data.Quote(relative)) {
+                    WorkingDirectory=Data.Root, UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
+                    RedirectStandardOutput=true, StandardOutputEncoding=Encoding.UTF8 };
+                previewProcess=Process.Start(info);
+                var output=previewProcess.StandardOutput.ReadLineAsync();
+                byte[] data=Encoding.UTF8.GetBytes(edited);
+                await previewProcess.StandardInput.BaseStream.WriteAsync(data,0,data.Length);
+                previewProcess.StandardInput.Close();
+                if(await Task.WhenAny(output,Task.Delay(6000))!=output||String.IsNullOrWhiteSpace(output.Result))
+                    throw new InvalidOperationException("The local preview did not start. Check that Node.js is installed.");
+                var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(output.Result);
+                Uri url;
+                if(!Uri.TryCreate(Data.Get(result,"url"),UriKind.Absolute,out url)||url.Scheme!="http"||url.Host!="127.0.0.1") {
+                    string message=Data.Get(result,"message");
+                    throw new InvalidOperationException(message==""?"The local preview link was invalid.":message);
+                }
+                Process.Start(new ProcessStartInfo(url.AbsoluteUri) {UseShellExecute=true});
+                status.Text="Preview opened in your browser. Your changes are still in the editor.";
+            } catch(Exception error) {
+                StopPreview();
+                status.Text=error.Message;
+            } finally { openingPreview=false;UpdateRegenerate(); }
+        }
+
+        void StopPreview() {
+            if(previewProcess==null)return;
+            try { if(!previewProcess.HasExited)previewProcess.Kill(); }
+            catch(InvalidOperationException) { }
+            finally { previewProcess.Dispose();previewProcess=null; }
+        }
+
+        void OpenHomepageDraft() {
+            if (contentMode=="provided") {
+                status.Text="This task uses supplied copy only. Edit your supplied homepage copy before adding generated sections.";
+                return;
+            }
+            string current=EditedText();
+            bool post=IsBlogPost(file.Substring(root.Length+1));
+            string pageName=post?"post":"homepage";
+            string content=post?SitePageField.PostText(SitePageField.WithoutHomepageDraft(current)):SitePageField.MainCopy(SitePageField.WithoutHomepageDraft(current));
+            if (String.IsNullOrWhiteSpace(content)) {
+                status.Text="Add some "+pageName+" content before asking AI for a draft.";
+                return;
+            }
+            int originalWords=SitePageField.WordCount(content);
+            int existingWords=originalWords;
+            if(!post&&existingWords>=5000) { status.Text="Your original homepage copy is already at the 5,000-word limit.";return; }
+            var dialog=new Window { Owner=this, Title=post?"Rewrite post with AI":"Rewrite homepage with AI", Width=740, Height=760,
+                MaxHeight=SystemParameters.WorkArea.Height-35, WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Background=Background, Foreground=Foreground };
+            var panel=new DockPanel { Margin=new Thickness(18) };
+            dialog.Content=panel;
+            var top=new StackPanel();
+            DockPanel.SetDock(top,Dock.Top);
+            panel.Children.Add(top);
+            top.Children.Add(new TextBlock { Text=post?"Rewrite or expand this blog post":"Draft search-focused homepage content", FontSize=21, Foreground=Brushes.Wheat });
+            top.Children.Add(new TextBlock {
+                Text=post?"AI writes the post in fresh, human-sounding words using your keywords. The title, date, images, sources and related-post links stay. Review the draft before using it.":
+                    "AI suggests a search intent, page title, and new sections. Review the draft before adding it to your homepage.",
+                TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,8,0,10) });
+            var targets=ReadKeywordTargets();
+            string defaultQuery=Data.Get(targets,"primary");
+            if(post&&defaultQuery=="")defaultQuery=BriefValue("blog_keyword");
+            var rewriteMode=new ComboBox { Margin=new Thickness(0,0,0,3) };
+            rewriteMode.Items.Add(new ComboBoxItem { Content="Rewrite the whole post (keeps title, sources and related links)" });
+            rewriteMode.Items.Add(new ComboBoxItem { Content="Keep the post and add new sections" });
+            rewriteMode.SelectedIndex=0;
+            if(post) {
+                var modeLabel=new Label { Content="What should AI do?", Target=rewriteMode, Foreground=Foreground };
+                System.Windows.Automation.AutomationProperties.SetLabeledBy(rewriteMode,modeLabel);
+                top.Children.Add(modeLabel);
+                top.Children.Add(rewriteMode);
+            }
+            var query=new TextBox { MaxLength=180, Padding=new Thickness(7), Text=defaultQuery };
+            var queryLabel=new Label { Content="Target search phrase (optional)", Target=query, Foreground=Foreground };
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(query,queryLabel);
+            top.Children.Add(queryLabel);
+            top.Children.Add(query);
+            var keywordBox=new TextBox { MaxLength=1600, MinHeight=48, AcceptsReturn=true, TextWrapping=TextWrapping.Wrap,
+                Padding=new Thickness(7), VerticalScrollBarVisibility=ScrollBarVisibility.Auto, Text=Data.Get(targets,"include") };
+            var keywordLabel=new Label { Content="Keywords to include in the content (one per line, up to 15)", Target=keywordBox, Foreground=Foreground };
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(keywordBox,keywordLabel);
+            top.Children.Add(keywordLabel);
+            top.Children.Add(keywordBox);
+            var length=new ComboBox { Margin=new Thickness(0,0,0,3) };
+            int[][] bands=post?new[]{new[]{800,1500},new[]{1500,2500},new[]{2500,3500}}:new[]{new[]{2000,3000},new[]{3000,4000},new[]{4000,5000}};
+            for(int b=0;b<bands.Length;b++)
+                length.Items.Add(new ComboBoxItem { Content=bands[b][0].ToString("N0")+"–"+bands[b][1].ToString("N0")+" words"+(b==(post?1:2)?" (recommended)":"") });
+            if(post) length.SelectedIndex=originalWords>=2500?2:1;
+            else {
+                int briefTarget;
+                int targetBand=int.TryParse(BriefValue("homepage_word_target"),out briefTarget)&&briefTarget>=2000&&briefTarget<=5000?
+                    Math.Min(2,(briefTarget-2000)/1000):2;
+                length.SelectedIndex=Math.Max(targetBand,existingWords>=4000?2:existingWords>=3000?1:0);
+            }
+            var lengthLabel=new Label { Content=post?"Finished post length":"Finished homepage length", Target=length, Foreground=Foreground };
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(length,lengthLabel);
+            top.Children.Add(lengthLabel);
+            top.Children.Add(length);
+            var wordNote=new TextBlock { Foreground=Foreground, TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,2,0,4) };
+            Action describeWords=delegate {
+                bool rewrite=post&&rewriteMode.SelectedIndex==0;
+                existingWords=rewrite?0:originalWords;
+                wordNote.Text=rewrite?"The current post has "+originalWords.ToString("N0")+" words. AI uses its facts as reference and writes a new body of the chosen length."
+                    :existingWords.ToString("N0")+" existing words. The range includes your existing copy.";
+            };
+            describeWords();
+            rewriteMode.SelectionChanged+=delegate { describeWords(); };
+            top.Children.Add(wordNote);
+            var guidance=new TextBox { MaxLength=2000, MinHeight=48, AcceptsReturn=true, TextWrapping=TextWrapping.Wrap,
+                Padding=new Thickness(7), VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            var guidanceLabel=new Label { Content=post?"What should the post cover or change? (optional)":"What should the new sections cover? (optional)", Target=guidance, Foreground=Foreground };
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(guidance,guidanceLabel);
+            top.Children.Add(guidanceLabel);
+            top.Children.Add(guidance);
+
+            var footer=new StackPanel();
+            DockPanel.SetDock(footer,Dock.Bottom);
+            panel.Children.Add(footer);
+            var feedback=new TextBlock { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,8,0,8),
+                Text="Review the draft for accuracy before using it." };
+            var modelPicker=new HomepageModelPicker(makeButton,Foreground,message=>feedback.Text=message);
+            modelPicker.Margin=new Thickness(0,2,0,0);
+            top.Children.Insert(2,modelPicker);
+            footer.Children.Add(feedback);
+            var applySeo=new CheckBox { Content="Also update the SEO title and search description", Foreground=Foreground,
+                Margin=new Thickness(0,0,0,8), Visibility=Visibility.Collapsed };
+            footer.Children.Add(applySeo);
+            var controls=new WrapPanel();
+            footer.Children.Add(controls);
+            var preview=new TextBox { IsReadOnly=true, AcceptsReturn=true, TextWrapping=TextWrapping.Wrap,
+                Padding=new Thickness(9), Margin=new Thickness(0,10,0,0), VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            System.Windows.Automation.AutomationProperties.SetName(preview,"Homepage draft preview");
+            panel.Children.Add(preview);
+            HomepageDraft draft=null;
+            int draftMinimum=0,draftMaximum=5000;
+            bool generating=false, draftRewrites=false;
+            Func<HomepageDraft,string> applyDraft=d=>draftRewrites?SitePageField.RewritePost(current,d,draftMinimum,draftMaximum)
+                :SitePageField.AddHomepageDraft(current,d,draftMinimum,draftMaximum,post);
+            var use=makeButton("Use draft",delegate {
+                if(draft==null)return;
+                string updated=applyDraft(draft);
+                if(applySeo.IsChecked==true)updated=SitePageField.ApplyHomepageSeo(updated,draft.seo);
+                source.Text=updated;
+                ShowFields();
+                status.Text=(draftRewrites?"Post rewritten in the editor.":"Draft added to the "+pageName+".")+" Review it, then choose Save changes (or close without saving to undo).";
+                dialog.DialogResult=true;
+            });
+            use.IsEnabled=false;
+            Button generate=null;
+            var cancel=makeButton("Close",dialog.Close);
+            generate=makeButton("Generate draft",async delegate {
+                generating=true;
+                generate.IsEnabled=use.IsEnabled=cancel.IsEnabled=false;
+                modelPicker.IsEnabled=false;
+                length.IsEnabled=false;
+                rewriteMode.IsEnabled=false;
+                draft=null;
+                preview.Clear();
+                applySeo.IsChecked=false;
+                applySeo.Visibility=Visibility.Collapsed;
+                feedback.Text="Writing a longer draft. This can take a few minutes.";
+                try {
+                    draftRewrites=post&&rewriteMode.SelectedIndex==0;
+                    draftMinimum=bands[length.SelectedIndex][0];
+                    draftMaximum=bands[length.SelectedIndex][1];
+                    int maxNewWords=draftMaximum-existingWords;
+                    if(maxNewWords<1)throw new InvalidOperationException("Choose a longer range to add to your existing "+pageName+" copy.");
+                    int minNewWords=Math.Max(1,draftMinimum-existingWords);
+                    string model=modelPicker.Save();
+                    string related=Data.Get(targets,"related");
+                    string instructions=guidance.Text;
+                    if(related!="")instructions+="\nRelated reader searches to consider when relevant. Use natural wording and avoid repetition:\n"+related;
+                    string[] keywords=keywordBox.Text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
+                        .Select(k=>Regex.Replace(k.Trim().TrimEnd(','),@"\s+"," ")).Where(k=>k!="").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if(keywords.Length>15)throw new InvalidOperationException("Use up to 15 keywords. Put the most important ones first.");
+                    if(keywords.Any(k=>k.Length>100))throw new InvalidOperationException("Each keyword must be 100 characters or fewer.");
+                    SaveKeywordTargets(query.Text.Trim(),related,String.Join(Environment.NewLine,keywords));
+                    draft=await RequestHomepageDraft(content,instructions,minNewWords,maxNewWords,model,modelPicker.Provider,modelPicker.ApiKey,query.Text.Trim(),keywords,
+                        post?"post":"homepage",draftRewrites?"rewrite":"add");
+                    string applied=applyDraft(draft);
+                    int finishedWords=post?SitePageField.WordCount(SitePageField.PostText(applied)):SitePageField.WordCount(SitePageField.MainCopy(applied));
+                    string gap=Environment.NewLine+Environment.NewLine;
+                    string checkSummary=DraftCheckSummary(draft.checks);
+                    preview.Text=checkSummary+"Target search phrase: "+draft.seo.query+gap+"Search intent: "+draft.seo.intent+gap+
+                        "SEO title: "+draft.seo.title+gap+"Search description: "+draft.seo.description+gap+
+                        String.Join(gap,draft.sections.Select(section=>section.heading+Environment.NewLine+
+                            String.Join(gap,section.paragraphs)+(section.link==null?"":gap+section.link.label+" → "+section.link.destination)));
+                    applySeo.Visibility=Visibility.Visible;
+                    var missing=draft.checks==null||draft.checks.keywords==null?new string[0]:
+                        draft.checks.keywords.Where(k=>k.count==0).Select(k=>k.keyword).ToArray();
+                    bool voiceOk=draft.checks==null||draft.checks.voice==null||draft.checks.voice.passed;
+                    feedback.Text=finishedWords.ToString("N0")+" words on the finished "+pageName+"."+
+                        (missing.Length>0?" Missing keywords: "+String.Join(", ",missing)+". Generate again, or add them yourself after using the draft.":"")+
+                        (voiceOk?"":" Some lines sound machine-written (listed at the top). Generate again or rewrite them after using the draft.")+
+                        (missing.Length==0&&voiceOk?" All keywords included and the writing passed the human-voice check. Review the draft before adding it.":"");
+                } catch(Exception error) {
+                    draft=null;
+                    feedback.Text=error.Message;
+                } finally {
+                    generating=false;
+                    generate.IsEnabled=cancel.IsEnabled=true;
+                    modelPicker.IsEnabled=true;
+                    length.IsEnabled=true;
+                    rewriteMode.IsEnabled=true;
+                    use.IsEnabled=draft!=null;
+                }
+            });
+            controls.Children.Add(generate);
+            controls.Children.Add(use);
+            controls.Children.Add(cancel);
+            dialog.Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e) { e.Cancel=generating; };
+            dialog.ShowDialog();
+        }
+
+        // Keyword coverage and human-voice findings shown above the draft preview.
+        static string DraftCheckSummary(DraftChecks checks) {
+            if(checks==null)return "";
+            var lines=new List<string>();
+            if(checks.keywords!=null&&checks.keywords.Length>0)
+                lines.Add("KEYWORDS IN THIS DRAFT: "+String.Join(" · ",checks.keywords.Select(k=>(k.count>0?"✔ ":"✖ ")+k.keyword+(k.count>0?" ("+k.count+"×)":" (missing)"))));
+            if(checks.voice!=null) {
+                var fixes=(checks.voice.issues??new DraftIssue[0]).Where(i=>i.severity=="error").ToArray();
+                lines.Add(checks.voice.passed?"HUMAN VOICE: ✔ passed":"HUMAN VOICE: "+fixes.Length+" thing(s) to rewrite");
+                foreach(var issue in fixes.Take(8))lines.Add("  • "+issue.message+(String.IsNullOrEmpty(issue.example)?"":" e.g. \""+issue.example+"\""));
+            }
+            return lines.Count==0?"":String.Join(Environment.NewLine,lines)+Environment.NewLine+Environment.NewLine+"────────"+Environment.NewLine+Environment.NewLine;
+        }
+
+        void SaveKeywordTargets(string primary,string related,string include) {
+            if(keywordSettings==null)return;
+            var all=File.Exists(keywordSettings)?Data.Read(keywordSettings):new Dictionary<string,object>();
+            string key=file.Substring(root.Length+1).Replace('\\','/');
+            if(primary==""&&related==""&&include=="")all.Remove(key);
+            else all[key]=new Dictionary<string,object>{{"primary",primary},{"related",related},{"include",include}};
+            Data.Save(keywordSettings,all);
+        }
+
+        async Task<HomepageDraft> RequestHomepageDraft(string content,string guidance,int minNewWords,int maxNewWords,string model,string provider,string apiKey,string query,string[] keywords,string kind="homepage",string mode="add") {
+            var serializer=new JavaScriptSerializer();
+            string input=serializer.Serialize(new { site=siteName.Substring(0,Math.Min(siteName.Length,300)),
+                content=content.Substring(0,Math.Min(content.Length,20000)), guidance, minWords=minNewWords, maxWords=maxNewWords, model, provider, apiKey, query, keywords, kind, mode,
+                audience=BriefValue("audience"), market=BriefValue("target_country"), language=BriefValue("language"),
+                goal=BriefValue("conversion_goal"), relatedPages=RelatedPagePaths() });
+            var info=new ProcessStartInfo("node.exe",Data.Quote(Path.Combine(Data.Root,"scripts","desktop-worker.mjs"))+" draft-homepage") {
+                WorkingDirectory=Data.Root, UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
+                RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8,
+                StandardErrorEncoding=Encoding.UTF8 };
+            using(var worker=Process.Start(info)) {
+                var output=worker.StandardOutput.ReadToEndAsync();
+                var errors=worker.StandardError.ReadToEndAsync();
+                byte[] bytes=Encoding.UTF8.GetBytes(input);
+                await worker.StandardInput.BaseStream.WriteAsync(bytes,0,bytes.Length);
+                worker.StandardInput.Close();
+                await Task.WhenAll(output,errors);
+                await Task.Run(delegate { worker.WaitForExit(); });
+                if (String.IsNullOrWhiteSpace(output.Result))
+                    throw new InvalidOperationException("The draft worker could not start. Check Node.js and your Codex connection.");
+                var result=serializer.Deserialize<HomepageDraft>(output.Result.Trim());
+                if (worker.ExitCode!=0||result.sections==null||result.seo==null)
+                    throw new InvalidOperationException(result.message??"Codex did not return a homepage draft.");
+                return result;
+            }
+        }
+
+        string BriefValue(string key) {
+            string value=Data.Get(brief,key);
+            return value.Substring(0,Math.Min(value.Length,300));
+        }
+
+        string[] RelatedPagePaths() {
+            return files.Where(path=>IsPage(path)&&!String.Equals(path,"index.html",StringComparison.OrdinalIgnoreCase))
+                .Select(path=>"/"+String.Join("/",path.Split(Path.DirectorySeparatorChar).Select(Uri.EscapeDataString)))
+                .Select(path=>path.EndsWith("/index.html",StringComparison.OrdinalIgnoreCase)?path.Substring(0,path.Length-10):path)
+                .Where(path=>path.Length<=200).Distinct(StringComparer.Ordinal).Take(35).ToArray();
+        }
+
+        static readonly string[][] SectionLabels = {
+            new[]{"Header banner","Page banner","Change this page’s banner image or where its button goes."},
+            new[]{"Header","Site header","Edit the site name, logo, and branding links."},
+            new[]{"Menu","Navigation menu","Edit the links visitors use to move around your website."},
+            new[]{"Footer","Footer","Build a footer with columns, links, and an optional map."},
+            new[]{"Page head","Search & browser","Edit the page title, search description, and browser icon."},
+            new[]{"Links","Link destinations","Change where links inside the page go."},
+            new[]{"Images","Page images","Replace images and describe them for visitors who use a screen reader."}
+        };
+
+        void ShowFields(string focusSection=null) {
+            fields.Clear();
+            form.Children.Clear();
+            sections.Children.Clear();
+            sectionPanels.Clear();
+            sectionButtons.Clear();
+            var pageFields=SitePageField.Read(source.Text);
+            bool hasMain=pageFields.Any(field=>field.MainContent);
+            foreach(var field in pageFields.Where(field=>InlineText(field,hasMain))) BuildInput(field);
+            foreach (var definition in SectionLabels) {
+                string section=definition[0];
+                var entries=pageFields.Where(field=>field.Group!="Footer layout"&&!InlineText(field,hasMain)&&SettingsGroup(field)==section).ToList();
+                if (entries.Count==0&&section!="Header banner"&&section!="Menu"&&section!="Footer"&&section!="Page head") continue;
+                var panel=new StackPanel();
+                sectionPanels.Add(section,panel);
+                panel.Children.Add(new TextBlock { Text=definition[1], FontSize=23, FontWeight=FontWeights.SemiBold,
+                    Foreground=Brushes.Wheat });
+                panel.Children.Add(new TextBlock { Text=definition[2], Foreground=Foreground,
+                    TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,5,0,12) });
+                var show=makeButton(definition[1],delegate { SelectSection(section); });
+                show.Margin=new Thickness(0,0,0,6);
+                show.MinHeight=36;
+                sectionButtons.Add(section,show);
+                sections.Children.Add(show);
+                AddSectionAction(section,panel);
+                var handledLinks=new HashSet<int>();
+                int linkNumber=0;
+                foreach(var field in entries) {
+                    if(field.LinkStart<0) { AddInput(panel,field,field.Label);continue; }
+                    if(!handledLinks.Add(field.LinkStart))continue;
+                    var card=new StackPanel();
+                    string linkTitle=(section=="Menu"?"Menu link ":"Link ")+(++linkNumber);
+                    var inline=pageFields.FirstOrDefault(value=>value.LinkStart==field.LinkStart&&InlineText(value,hasMain));
+                    var caption=new TextBlock { Text=linkTitle,
+                        FontWeight=FontWeights.SemiBold, Foreground=Brushes.Wheat, Margin=new Thickness(0,0,0,5) };
+                    if(inline!=null)caption.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding("Text") {
+                        Source=fields[inline], StringFormat=linkTitle+" · {0}" });
+                    card.Children.Add(caption);
+                    foreach(var part in entries.Where(value=>value.LinkStart==field.LinkStart).OrderBy(value=>value.Attribute=="href"?1:0))
+                        AddInput(card,part,part.Attribute=="href"?"Link address":"Link text");
+                    panel.Children.Add(new Border { Child=card, Padding=new Thickness(11,7,11,0),
+                        Margin=new Thickness(0,0,0,10), CornerRadius=new CornerRadius(5),
+                        Background=new SolidColorBrush(Color.FromRgb(54,58,43)),
+                        BorderBrush=new SolidColorBrush(Color.FromRgb(89,93,68)), BorderThickness=new Thickness(1) });
+                }
+            }
+            string requested=focusSection??activeSection;
+            SelectSection(requested!=null&&sectionPanels.ContainsKey(requested)?requested:"Header banner");
+            ShowDocument(pageFields);
+        }
+
+        static bool InlineText(SitePageField field,bool hasMain) {
+            return field.Attribute==null && (field.MainContent||field.Group=="Header banner"||
+                !hasMain&&field.Group=="Page content");
+        }
+
+        static string SettingsGroup(SitePageField field) {
+            if(field.Group!="Page content")return field.Group;
+            if(field.Attribute=="href")return "Links";
+            return field.Attribute=="src"||field.Attribute=="alt"?"Images":"";
+        }
+
+        void ShowDocument(List<SitePageField> pageFields) {
+            document.Children.Clear();
+            bool hasMain=pageFields.Any(field=>field.MainContent);
+            int imageIndex=-1;
+            foreach(var field in pageFields) {
+                if(field.Attribute=="src") {
+                    imageIndex++;
+                    if(field.MainContent||field.Group=="Header banner"||field.Group=="Shared header banner"||
+                        field.Group=="Shared footer banner")ShowDocumentImage(field,imageIndex);
+                    continue;
+                }
+                TextBox edit;
+                if(!InlineText(field,hasMain)||!fields.TryGetValue(field,out edit))continue;
+                bool title=field.Label=="Main heading", heading=field.Label=="Section heading";
+                Brush ink=field.LinkStart>=0?Brushes.DarkSlateBlue:Brushes.DarkSlateGray;
+                var inline=new TextBox { FontSize=title?33:heading?23:16, Foreground=ink,
+                    FontWeight=title||heading?FontWeights.SemiBold:FontWeights.Normal, Background=Brushes.Transparent,
+                    BorderBrush=Brushes.Transparent, BorderThickness=new Thickness(1), TextWrapping=TextWrapping.Wrap,
+                    AcceptsReturn=!title&&!heading, Padding=new Thickness(4,2,4,2),
+                    Margin=new Thickness(0,heading?12:0,0,heading?4:10) };
+                inline.SetBinding(TextBox.TextProperty,new System.Windows.Data.Binding("Text") {
+                    Source=edit, Mode=System.Windows.Data.BindingMode.TwoWay,
+                    UpdateSourceTrigger=System.Windows.Data.UpdateSourceTrigger.PropertyChanged });
+                inline.IsKeyboardFocusWithinChanged+=delegate { inline.BorderBrush=inline.IsKeyboardFocusWithin?Brushes.DarkKhaki:Brushes.Transparent; };
+                System.Windows.Automation.AutomationProperties.SetName(inline,"Edit "+field.Label.ToLowerInvariant());
+                document.Children.Add(inline);
+            }
+            if(document.Children.Count==0)document.Children.Add(new TextBlock {
+                Text="This page has no editable text. Use Page settings or Advanced for more options.",
+                TextWrapping=TextWrapping.Wrap, Foreground=Brushes.DarkSlateGray });
+        }
+
+        void ShowDocumentImage(SitePageField field,int imageIndex) {
+            string address=field.Value;
+            bool header=field.Group=="Shared header banner",footer=field.Group=="Shared footer banner",shared=header||footer;
+            string title=header?"Header banner · all pages":footer?"Footer banner · all pages":
+                field.Group=="CTA widget"?"CTA image":field.Group=="Header banner"?"Page banner":"Page image";
+            var card=new StackPanel { Margin=new Thickness(0,0,0,12) };
+            var tools=new WrapPanel { Margin=new Thickness(0,0,0,5) };
+            tools.Children.Add(new TextBlock { Text=title,Foreground=Brushes.DarkSlateGray,
+                FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,8,0) });
+            if(shared||field.Group=="CTA widget") {
+                var edit=makeButton(shared?"Edit banner":"Edit CTA",delegate { if(shared)ApplySharedBanner(header);else OpenCtaWidget(); });
+                edit.Margin=new Thickness(0,0,6,0);
+                tools.Children.Add(edit);
+            }
+            tools.Children.Add(makeButton(shared?"Remove banner from all pages":"Remove image",delegate {
+                if(shared)RemoveSiteBanner(header);
+                else if(Popup.Show(this,"Remove this image from the selected page?","Remove image",
+                    MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)
+                    ApplySectionEdit(SitePageField.RemovePageImage(EditedText(),imageIndex),null);
+            }));
+            card.Children.Add(tools);
+            document.Children.Add(card);
+            if(!address.StartsWith("/")||address.StartsWith("//")) {
+                card.Children.Add(new TextBlock { Text=address,Foreground=Brushes.DarkSlateGray,TextWrapping=TextWrapping.Wrap });
+                return;
+            }
+            try {
+                string local=Path.GetFullPath(Path.Combine(root,address.TrimStart('/').Replace('/',Path.DirectorySeparatorChar)));
+                if(!local.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||!File.Exists(local))return;
+                RequirePlainPath(local);
+                var bitmap=new BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption=BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth=720;
+                bitmap.UriSource=new Uri(local);
+                bitmap.EndInit();
+                card.Children.Add(new Image { Source=bitmap, Stretch=Stretch.Uniform, MaxHeight=320 });
+            } catch (Exception) { }
+        }
+
+        sealed class BannerPage {
+            internal string Path, Pending, Backup;
+        }
+
+        static int SaveSharedBanner(string directory,string selected,string current,bool atTop,string url,string description) {
+            return SaveAcrossPages(directory,selected,current,html=>SitePageField.SetSharedBanner(html,atTop,url,description));
+        }
+
+        static int SaveAcrossPages(string directory,string selected,string current,Func<string,string> update) {
+            var changes=new List<BannerPage>();
+            var applied=new Stack<BannerPage>();
+            try {
+                foreach(string page in SiteFiles(directory).Where(IsPage).ToArray()) {
+                    string saved=File.ReadAllText(page);
+                    string html=String.Equals(page,selected,StringComparison.OrdinalIgnoreCase)?current:saved;
+                    string updated=update(html);
+                    if(updated==saved)continue;
+                    string temporary=Path.Combine(Path.GetDirectoryName(page),".banner-"+Guid.NewGuid().ToString("N"));
+                    var change=new BannerPage {Path=page,Pending=temporary+".tmp",Backup=temporary+".bak"};
+                    changes.Add(change);
+                    File.WriteAllText(change.Pending,updated,new UTF8Encoding(false));
+                }
+                foreach(var change in changes) {
+                    File.Replace(change.Pending,change.Path,change.Backup);
+                    applied.Push(change);
+                }
+            } catch {
+                foreach(var change in applied)File.Replace(change.Backup,change.Path,null);
+                throw;
+            } finally {
+                foreach(var change in changes)if(File.Exists(change.Pending))File.Delete(change.Pending);
+            }
+            foreach(var change in changes)if(File.Exists(change.Backup))File.Delete(change.Backup);
+            return changes.Count;
+        }
+
+        void OpenSiteBranding() {
+            var window=new Window { Owner=this, Title="Site logo & favicon", Width=520, SizeToContent=SizeToContent.Height,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner, Background=Background, Foreground=Foreground };
+            var panel=new StackPanel { Margin=new Thickness(18) };
+            window.Content=panel;
+            panel.Children.Add(new TextBlock { Text="The logo appears in your navigation. The favicon is the small browser tab icon.",
+                TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,0,0,12) });
+            panel.Children.Add(makeButton("Set navigation logo on all pages",delegate { SetBranding(false); }));
+            panel.Children.Add(makeButton("Set browser icon on all pages",delegate { SetBranding(true); }));
+            panel.Children.Add(makeButton("Close",window.Close));
+            window.ShowDialog();
+        }
+
+        void SetBranding(bool favicon) {
+            RequireHtml();
+            string current=EditedText();
+            string url=PickImage(favicon?"favicon":"logo");
+            if(url==null)return;
+            int count=SaveAcrossPages(root,file,current,html=>favicon?SitePageField.SetSiteFavicon(html,url):
+                SitePageField.SetSiteLogo(html,url,siteName));
+            LoadFile(file.Substring(root.Length+1));
+            status.Text=(favicon?"Browser icon":"Navigation logo")+" saved on "+count+" pages.";
+        }
+
+        void ChangeMenuColor() {
+            RequireHtml();
+            string current=EditedText();
+            string saved=SitePageField.MenuColor(current);
+            var dialog=new Window { Owner=this,Title="Menu color",Width=520,SizeToContent=SizeToContent.Height,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Background,Foreground=Foreground };
+            var panel=new StackPanel { Margin=new Thickness(20) };
+            dialog.Content=panel;
+            panel.Children.Add(new TextBlock { Text="Menu color",FontSize=23,Foreground=Brushes.Wheat });
+            panel.Children.Add(new TextBlock { Text="Choose the background for the top navigation on all pages.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,10) });
+            var swatches=new WrapPanel();
+            panel.Children.Add(swatches);
+            var input=new TextBox { Text=saved==""?"#101217":saved,MaxLength=7,Padding=new Thickness(7),Width=140,
+                HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,4,0,8) };
+            var label=new Label { Content="Custom color (hex)",Target=input,Foreground=Foreground };
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(input,label);
+            panel.Children.Add(label);panel.Children.Add(input);
+            var sample=new Border { Padding=new Thickness(12),CornerRadius=new CornerRadius(5),Margin=new Thickness(0,5,0,10) };
+            var sampleText=new TextBlock { Text="Home     About     Contact",FontSize=17,FontWeight=FontWeights.SemiBold };
+            sample.Child=sampleText;
+            panel.Children.Add(sample);
+            var feedback=new TextBlock { Foreground=Brushes.Wheat,TextWrapping=TextWrapping.Wrap };
+            panel.Children.Add(feedback);
+            var actions=new WrapPanel { Margin=new Thickness(0,10,0,0) };
+            panel.Children.Add(actions);
+            var apply=makeButton("Apply to all pages",delegate {
+                ApplyMenuColor(current,input.Text.ToUpperInvariant());
+                dialog.DialogResult=true;
+            });
+            actions.Children.Add(apply);
+            var reset=makeButton("Restore template colors",delegate {
+                ApplyMenuColor(current,"");
+                dialog.DialogResult=true;
+            });
+            reset.IsEnabled=saved!="";
+            actions.Children.Add(reset);
+            actions.Children.Add(makeButton("Cancel",dialog.Close));
+            foreach(Button action in actions.Children)action.Margin=new Thickness(0,0,6,0);
+            foreach(var option in new[]{new[]{"Dark","#101217"},new[]{"White","#FFFFFF"},new[]{"Blue","#173D7A"},
+                new[]{"Green","#155D44"},new[]{"Gold","#F3C34B"}}) {
+                string hex=option[1];
+                var preset=makeButton(option[0],delegate { input.Text=hex; });
+                preset.Background=(Brush)new BrushConverter().ConvertFromString(hex);
+                preset.Foreground=(Brush)new BrushConverter().ConvertFromString(SitePageField.MenuInk(hex));
+                preset.Margin=new Thickness(0,0,6,5);
+                swatches.Children.Add(preset);
+            }
+            Action updatePreview=delegate {
+                string value=input.Text;
+                bool valid=SitePageField.IsMenuColor(value);
+                apply.IsEnabled=valid;
+                feedback.Text=valid?"Link text adjusts for readability.":"Enter a color such as #173D7A.";
+                if(!valid)return;
+                sample.Background=(Brush)new BrushConverter().ConvertFromString(value);
+                sampleText.Foreground=(Brush)new BrushConverter().ConvertFromString(SitePageField.MenuInk(value));
+            };
+            input.TextChanged+=delegate { updatePreview(); };
+            updatePreview();
+            dialog.ShowDialog();
+        }
+
+        void ApplyMenuColor(string current,string color) {
+            int changes=SaveAcrossPages(root,file,current,html=>SitePageField.SetMenuColor(html,color));
+            LoadFile(file.Substring(root.Length+1));
+            status.Text=changes==0?"The menu color is already set, or no top navigation was found.":
+                "Menu color saved on "+changes+" "+(changes==1?"page":"pages")+" in your editable site.";
+        }
+
+        void ApplySharedBanner(bool atTop) {
+            if(file==null||!IsPage(file))return;
+            string label=atTop?"Header banner":"Footer banner";
+            string current=EditedText();
+            string section=atTop?"Shared header banner":"Shared footer banner";
+            var fieldsForBanner=SitePageField.Read(current).Where(field=>field.Group==section).ToList();
+            Func<string,string> existing=key=>fieldsForBanner.Where(field=>field.Attribute==key)
+                .Select(field=>field.Value).FirstOrDefault()??"";
+            StackPanel body;
+            var dialog=CreateWidgetDialog(label+" · all pages",out body);
+            var image=WidgetImage(dialog,body,existing("src"),atTop?"header-banner":"footer-banner");
+            var alt=WidgetText(body,"Image description",existing("alt"));
+            var link=WidgetText(body,"Link address (optional)",existing("href"));
+            var align=WidgetChoice(body,"Alignment",SitePageField.BannerAlignment(current,atTop),"Centered","Left","Right");
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Save banner on all pages",delegate {
+                if(image.Text==""||String.IsNullOrWhiteSpace(alt.Text))
+                    throw new InvalidOperationException("Choose a banner image and add an image description.");
+                int count=SaveAcrossPages(root,file,current,html=>SitePageField.SetSharedBanner(html,atTop,
+                    image.Text,alt.Text,align.SelectedIndex,link.Text));
+                LoadFile(file.Substring(root.Length+1));
+                status.Text=label+" saved on "+count+" "+(count==1?"page":"pages")+" in your editable site.";
+                dialog.DialogResult=true;
+            }));
+            if(existing("src")!="")actions.Children.Add(makeButton("Remove banner from all pages",delegate {
+                if(RemoveSiteBanner(atTop))dialog.DialogResult=true;
+            }));
+            actions.Children.Add(makeButton("Cancel",dialog.Close));
+            body.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        bool RemoveSiteBanner(bool atTop) {
+            string name=atTop?"header banner":"footer banner";
+            if(Popup.Show(this,"Remove the shared "+name+" from all pages?","Remove shared banner",
+                MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return false;
+            int count=SaveAcrossPages(root,file,EditedText(),html=>SitePageField.RemoveSharedBanner(html,atTop));
+            LoadFile(file.Substring(root.Length+1));
+            status.Text="Removed the "+name+" from "+count+" "+(count==1?"page.":"pages.");
+            return true;
+        }
+
+        void OpenCtaWidget() {
+            RequireHtml();
+            string current=EditedText();
+            var existing=SitePageField.ReadCta(current);
+            var value=existing??new CtaWidget();
+            StackPanel body;
+            var dialog=CreateWidgetDialog("Call-to-action button",out body);
+            body.Children.Add(new TextBlock {Text="Add a call to action with its own optional image and button. This affects the selected page.",
+                TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
+            var title=WidgetText(body,"Heading",value.Title);
+            var text=WidgetText(body,"Supporting text (optional)",value.Text,true);
+            var button=WidgetText(body,"Button text",value.Label);
+            var address=WidgetText(body,"Button link address",value.Destination);
+            var image=WidgetImage(dialog,body,value.Image,"cta");
+            var alt=WidgetText(body,"CTA image description",value.Alt);
+            var layout=WidgetChoice(body,"Layout",value.Layout,"Stacked","Split · image left","Split · image right");
+            image.TextChanged+=delegate { if(image.Text=="")layout.SelectedIndex=0; };
+            var position=WidgetChoice(body,"Position on page",existing==null?1:value.Position,"Beginning of content","Bottom of content");
+            var design=WidgetChoice(body,"Design",value.Design,"Light","Dark blue","Gold");
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Apply CTA",delegate {
+                if(layout.SelectedIndex!=0&&image.Text=="")throw new InvalidOperationException("Choose a CTA image for the split layout.");
+                string updated=SitePageField.SetCta(current,new CtaWidget {
+                    Title=title.Text,Text=text.Text,Label=button.Text,Destination=address.Text,
+                    Image=image.Text,Alt=alt.Text,Layout=layout.SelectedIndex,Position=position.SelectedIndex,Design=design.SelectedIndex
+                });
+                ApplySectionEdit(updated,null);
+                dialog.DialogResult=true;
+            }));
+            if(existing!=null)actions.Children.Add(makeButton("Remove button",delegate {
+                if(Popup.Show(dialog,"Remove this call-to-action button from the selected page?","Remove button",
+                    MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+                ApplySectionEdit(SitePageField.SetCta(current,null),null);
+                dialog.DialogResult=true;
+            }));
+            actions.Children.Add(makeButton("Cancel",dialog.Close));
+            body.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        void OpenFooterLayout() {
+            RequireHtml();
+            string current=EditedText();
+            var existing=SitePageField.ReadFooterLayout(current);
+            StackPanel body;
+            var dialog=CreateWidgetDialog("Footer layout",out body);
+            var scope=WidgetChoice(body,"Apply to",0,"This page","All pages");
+            var map=WidgetText(body,"Map address or place name (optional)",existing==null?"":existing.MapAddress);
+            var cards=new StackPanel();
+            var readColumns=new List<Func<FooterColumn>>();
+            Action<FooterColumn> addColumn=column=> {
+                var fields=new StackPanel {Margin=new Thickness(0,8,0,12)};
+                var heading=WidgetText(fields,"Column heading",column.Heading);
+                var copy=WidgetText(fields,"Column text (optional)",column.Text,true);
+                var links=new StackPanel();
+                var readLinks=new List<Func<KeyValuePair<string,string>>>();
+                Action<KeyValuePair<string,string>> addLink=link=> {
+                    var row=new StackPanel {Margin=new Thickness(12,0,0,8)};
+                    var label=WidgetText(row,"Link text",link.Key);
+                    var address=WidgetText(row,"Link address",link.Value);
+                    Func<KeyValuePair<string,string>> read=()=>new KeyValuePair<string,string>(label.Text,address.Text);
+                    readLinks.Add(read);
+                    row.Children.Add(makeButton("Remove link",delegate {readLinks.Remove(read);links.Children.Remove(row);}));
+                    links.Children.Add(row);
+                };
+                fields.Children.Add(links);
+                var actions=new WrapPanel();
+                actions.Children.Add(makeButton("Add link",delegate {addLink(default(KeyValuePair<string,string>));}));
+                Func<FooterColumn> readColumn=()=>new FooterColumn {
+                    Heading=heading.Text,Text=copy.Text,Links=readLinks.Select(read=>read()).ToList()
+                };
+                actions.Children.Add(makeButton("Remove column",delegate {readColumns.Remove(readColumn);cards.Children.Remove(fields);}));
+                fields.Children.Add(actions);
+                foreach(var link in column.Links)addLink(link);
+                cards.Children.Add(fields);
+                readColumns.Add(readColumn);
+            };
+            body.Children.Add(cards);
+            if(existing!=null)foreach(var column in existing.Columns)addColumn(column);
+            var buttons=new WrapPanel();
+            buttons.Children.Add(makeButton("Add column",delegate {addColumn(new FooterColumn());}));
+            Action<FooterLayout> apply=layout=> {
+                if(scope.SelectedIndex==1) {
+                    if(Popup.Show(dialog,"Save this footer layout and any current edits across the editable website?",
+                        "Apply to all pages",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+                    int count=SaveAcrossPages(root,file,current,html=>SitePageField.SetFooterLayout(html,layout));
+                    LoadFile(file.Substring(root.Length+1));
+                    status.Text="Footer layout saved. "+count+" page(s) updated.";
+                } else ApplySectionEdit(SitePageField.SetFooterLayout(current,layout),"Footer");
+                dialog.DialogResult=true;
+            };
+            buttons.Children.Add(makeButton("Apply footer layout",delegate {
+                apply(new FooterLayout {MapAddress=map.Text,Columns=readColumns.Select(read=>read()).ToList()});
+            }));
+            buttons.Children.Add(makeButton("Remove footer layout",delegate {apply(null);}));
+            buttons.Children.Add(makeButton("Cancel",dialog.Close));
+            body.Children.Add(buttons);
+            dialog.ShowDialog();
+        }
+
+        Window CreateWidgetDialog(string title,out StackPanel body) {
+            var dialog=new Window {Owner=this,Title=title,Width=625,SizeToContent=SizeToContent.Height,
+                MaxHeight=SystemParameters.WorkArea.Height-35,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Background=Background,Foreground=Foreground};
+            body=new StackPanel {Margin=new Thickness(20)};
+            dialog.Content=new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+            return dialog;
+        }
+
+        TextBox WidgetText(StackPanel body,string label,string value,bool multiline=false) {
+            var input=new TextBox {Text=value??"",Padding=new Thickness(6),MinHeight=31,AcceptsReturn=multiline,
+                TextWrapping=TextWrapping.Wrap,MaxHeight=100,Margin=new Thickness(0,0,0,6)};
+            AddWidgetLabel(body,label,input);
+            body.Children.Add(input);
+            return input;
+        }
+
+        ComboBox WidgetChoice(StackPanel body,string label,int selected,params string[] options) {
+            var input=new ComboBox {Margin=new Thickness(0,0,0,6)};
+            foreach(string option in options)input.Items.Add(new ComboBoxItem {Content=option});
+            input.SelectedIndex=selected;
+            AddWidgetLabel(body,label,input);
+            body.Children.Add(input);
+            return input;
+        }
+
+        TextBox WidgetImage(Window owner,StackPanel body,string value,string prefix) {
+            var input=new TextBox {Text=value??"",IsReadOnly=true,Padding=new Thickness(6)};
+            AddWidgetLabel(body,prefix=="cta"?"CTA image":"Banner image",input);
+            var row=new DockPanel {Margin=new Thickness(0,0,0,5)};
+            var remove=makeButton("Clear image",delegate { input.Clear(); });
+            var choose=makeButton("Choose image",delegate {string url=PickImage(prefix,owner);if(url!=null)input.Text=url;});
+            foreach(var action in new[]{remove,choose}) {
+                DockPanel.SetDock(action,Dock.Right);
+                action.Margin=new Thickness(5,0,0,0);
+                row.Children.Add(action);
+            }
+            row.Children.Add(input);
+            body.Children.Add(row);
+            return input;
+        }
+
+        void AddWidgetLabel(StackPanel body,string text,Control input) {
+            var label=new Label {Content=text,Target=input,Foreground=Foreground};
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(input,label);
+            body.Children.Add(label);
+        }
+
+        void SelectSection(string section) {
+            if(activeSection!=section||form.Children.Count==0) {
+                form.Children.Clear();
+                form.Children.Add(sectionPanels[section]);
+                formScroll.ScrollToTop();
+            }
+            activeSection=section;
+            foreach(var entry in sectionButtons) {
+                bool active=entry.Key==section;
+                entry.Value.Background=active?Brushes.Wheat:new SolidColorBrush(Color.FromRgb(64,64,44));
+                entry.Value.Foreground=active?Brushes.DarkSlateGray:Foreground;
+                entry.Value.BorderBrush=active?Brushes.Wheat:new SolidColorBrush(Color.FromRgb(121,107,74));
+                entry.Value.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
+            }
+        }
+
+        TextBox BuildInput(SitePageField field) {
+            var input=new TextBox { Text=field.Value, MinHeight=34, Padding=new Thickness(8,5,8,5),
+                TextWrapping=TextWrapping.Wrap, AcceptsReturn=field.Label=="Paragraph"||field.Label=="Banner text", MaxHeight=160,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            input.TextChanged+=delegate { status.Text="Unsaved changes"; };
+            fields.Add(field,input);
+            return input;
+        }
+
+        void AddInput(StackPanel panel,SitePageField field,string name) {
+            var label=new Label { Content=name, Foreground=Foreground, Padding=new Thickness(0,3,0,4) };
+            var input=BuildInput(field);
+            label.Target=input;
+            System.Windows.Automation.AutomationProperties.SetLabeledBy(input,label);
+            panel.Children.Add(label);
+            var row=new DockPanel { Margin=new Thickness(0,0,0,9) };
+            if (field.Attribute=="src") {
+                var choose=makeButton("Choose image?",delegate { string url=PickImage("image"); if(url!=null) input.Text=url; });
+                choose.Margin=new Thickness(8,0,0,0);
+                DockPanel.SetDock(choose,Dock.Right);
+                row.Children.Add(choose);
+            }
+            row.Children.Add(input);
+            panel.Children.Add(row);
+        }
+
+        void AddSectionAction(string section,StackPanel panel) {
+            Button action=null;
+            if(section=="Header banner"&&!SitePageField.HasBannerImage(source.Text)) action=makeButton("Add banner image",delegate {
+                string current=EditedText();
+                string url=PickImage("banner");
+                if(url!=null)ApplySectionEdit(SitePageField.AddBannerImage(current,url),section);
+            });
+            else if(section=="Menu") {
+                var color=makeButton("Menu color",ChangeMenuColor);
+                color.HorizontalAlignment=HorizontalAlignment.Left;
+                color.Margin=new Thickness(0,0,0,7);
+                panel.Children.Add(color);
+                action=makeButton("Add menu link",delegate {
+                string[] values=AskForText("Add menu link","Menu label","Link destination");
+                if(values!=null)ApplySectionEdit(SitePageField.AddMenuLink(EditedText(),values[0],values[1]),section);
+                });
+            }
+            else if(section=="Footer") {
+                var builder=makeButton("Edit footer layout",OpenFooterLayout);
+                builder.HorizontalAlignment=HorizontalAlignment.Left;
+                builder.Margin=new Thickness(0,0,0,7);
+                panel.Children.Add(builder);
+                action=makeButton("Add footer text",delegate {
+                    string[] values=AskForText("Add footer text","Footer text");
+                    if(values!=null)ApplySectionEdit(SitePageField.AddFooterText(EditedText(),values[0]),section);
+                });
+            }
+            else if(section=="Page head")action=makeButton("Set browser icon on all pages",delegate { SetBranding(true); });
+            else if(section=="Header")action=makeButton("Set navigation logo on all pages",delegate { SetBranding(false); });
+            if(action!=null) {
+                action.HorizontalAlignment=HorizontalAlignment.Left;
+                action.Margin=new Thickness(0,0,0,7);
+                panel.Children.Add(action);
+            }
+        }
+
+        void OpenContentMenu() {
+            var menu=new ContextMenu { PlacementTarget=addContent,
+                Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            foreach(var entry in new[]{new[]{"heading","Heading"},new[]{"paragraph","Paragraph"},
+                new[]{"image","Image"},new[]{"button","Button"}}) {
+                string kind=entry[0], label=entry[1];
+                var item=new MenuItem { Header=label, Foreground=Brushes.DarkSlateGray };
+                item.Click+=delegate {
+                    try { AddPageBlock(kind,"Add "+label.ToLowerInvariant()); }
+                    catch(Exception error) { status.Text=error.Message; }
+                };
+                menu.Items.Add(item);
+            }
+            addContent.ContextMenu=menu;
+            menu.IsOpen=true;
+        }
+
+        void AddPageBlock(string kind,string label) {
+            string[] labels=kind=="button"?new[]{"Button text","Link address"}:
+                new[]{kind=="heading"?"Heading text":kind=="image"?"Image description":"Paragraph text"};
+            var values=AskForText(label,labels);
+            if(values==null)return;
+            string address=kind=="image"?PickImage("page-image"):values.Length>1?values[1]:null;
+            if(kind=="image"&&address==null)return;
+            ApplySectionEdit(SitePageField.AddPageBlock(EditedText(),kind,values[0],address),null);
+            documentScroll.ScrollToBottom();
+        }
+
+        void ApplySectionEdit(string updated,string section) {
+            source.Text=updated;
+            ShowFields(section);
+            status.Text="Changes are ready to review. Choose Save changes to keep them.";
+        }
+
+        string[] AskForText(string title,params string[] labels) {
+            return AskForText(this,title,labels);
+        }
+
+        string[] AskForText(Window owner,string title,params string[] labels) {
+            var dialog=new Window { Owner=owner, Title=title, Width=520, SizeToContent=SizeToContent.Height,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner, Background=Background, Foreground=Foreground };
+            var panel=new StackPanel { Margin=new Thickness(18) };
+            dialog.Content=panel;
+            var entries=new List<TextBox>();
+            foreach(string text in labels) {
+                var input=new TextBox { Padding=new Thickness(7), Margin=new Thickness(0,0,0,9), TextWrapping=TextWrapping.Wrap,
+                    AcceptsReturn=text=="Answer", MinHeight=text=="Answer"?85:30, MaxHeight=160,
+                    VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+                var label=new Label { Content=text, Target=input, Foreground=Foreground };
+                System.Windows.Automation.AutomationProperties.SetLabeledBy(input,label);
+                panel.Children.Add(label);
+                panel.Children.Add(input);
+                entries.Add(input);
+            }
+            var error=new TextBlock { Foreground=Brushes.Wheat, TextWrapping=TextWrapping.Wrap };
+            panel.Children.Add(error);
+            var buttons=new WrapPanel { Margin=new Thickness(0,8,0,0) };
+            panel.Children.Add(buttons);
+            var add=makeButton("Add",delegate {
+                if(entries.Any(input=>String.IsNullOrWhiteSpace(input.Text))) { error.Text="Fill in every field.";return; }
+                dialog.DialogResult=true;
+            });
+            add.IsDefault=true;
+            var cancel=makeButton("Cancel",dialog.Close);
+            cancel.IsCancel=true;
+            buttons.Children.Add(add);
+            buttons.Children.Add(cancel);
+            dialog.Loaded+=delegate { entries[0].Focus(); };
+            return dialog.ShowDialog()==true ? entries.Select(input=>input.Text).ToArray() : null;
+        }
+
+        void OpenSeoTools() {
+            if(file==null||!IsPage(file)) { status.Text="Choose a website page to use SEO tools.";return; }
+            var dialog=new Window { Owner=this, Title="SEO tools", Width=650, SizeToContent=SizeToContent.Height,
+                MaxHeight=SystemParameters.WorkArea.Height-35, WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Background=Background, Foreground=Foreground };
+            var panel=new StackPanel { Margin=new Thickness(20) };
+            dialog.Content=new ScrollViewer { Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+            panel.Children.Add(new TextBlock { Text="SEO tools", FontSize=23, Foreground=Brushes.Wheat });
+            panel.Children.Add(new TextBlock { Text="Choose only the items you want to add. Page changes stay in your editable copy.",
+                TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,5,0,12) });
+            var feedback=new TextBlock { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,10,0,8) };
+            var schema=new CheckBox { Content="Include FAQ schema", Foreground=Foreground,
+                IsChecked=SitePageField.HasManagedFaqSchema(EditedText()), Margin=new Thickness(0,3,0,7) };
+            panel.Children.Add(new TextBlock { Text="This page", FontWeight=FontWeights.SemiBold, Foreground=Brushes.Wheat });
+            panel.Children.Add(schema);
+            var pageActions=new WrapPanel();
+            pageActions.Children.Add(makeButton("Add FAQ question",delegate {
+                var input=AskForText(dialog,"Add FAQ question","Question","Answer");
+                if(input==null)return;
+                string updated=SitePageField.AddFaq(EditedText(),input[0],input[1],schema.IsChecked==true);
+                if(String.Equals(file,Path.Combine(root,"index.html"),StringComparison.OrdinalIgnoreCase)&&
+                    SitePageField.WordCount(SitePageField.MainCopy(updated))>5000)
+                    throw new InvalidOperationException("Adding this question would put the homepage over 5,000 words.");
+                ApplySeoToolEdit(updated);
+                feedback.Text="FAQ added. Choose Save changes in the page editor when you’re ready.";
+            }));
+            pageActions.Children.Add(makeButton("Update FAQ schema",delegate {
+                ApplySeoToolEdit(SitePageField.SyncFaqSchema(EditedText(),schema.IsChecked==true));
+                feedback.Text="FAQ schema updated in the editor. Save changes to keep it.";
+            }));
+            pageActions.Children.Add(makeButton("Add WebPage schema",delegate {
+                ApplySeoToolEdit(SitePageField.AddWebPageSchema(EditedText()));
+                feedback.Text="WebPage schema added in the editor. Save changes to keep it.";
+            }));
+            if(keywordSettings!=null)pageActions.Children.Add(makeButton("Target keywords",delegate {OpenKeywordTargets(dialog);}));
+            panel.Children.Add(pageActions);
+            panel.Children.Add(new TextBlock { Text="Site files", FontWeight=FontWeights.SemiBold, Foreground=Brushes.Wheat,
+                Margin=new Thickness(0,15,0,5) });
+            panel.Children.Add(new TextBlock { Text="Review each file before saving it. The AI text files use saved website content.",
+                TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,0,0,6) });
+            var siteActions=new WrapPanel();
+            siteActions.Children.Add(makeButton("Edit robots.txt",delegate {
+                if(EditSeoFile(dialog,"robots.txt",delegate { return "User-agent: *"+Environment.NewLine+"Allow: /"+Environment.NewLine; },false))
+                    feedback.Text="Saved robots.txt in your editable site.";
+            }));
+            foreach(string fileName in new[]{"llms.txt","llms-full.txt"}) {
+                string chosen=fileName;
+                siteActions.Children.Add(makeButton("Create "+chosen,delegate {
+                    if(EditSeoFile(dialog,chosen,delegate { return BuildAiText(chosen=="llms-full.txt"); },true))
+                        feedback.Text="Saved "+chosen+" in your editable site.";
+                }));
+            }
+            foreach(Button action in pageActions.Children)action.Margin=new Thickness(0,0,6,5);
+            foreach(Button action in siteActions.Children)action.Margin=new Thickness(0,0,6,5);
+            panel.Children.Add(siteActions);
+            var indexing=makeButton("Google Search Console",delegate { OpenSearchConsole(dialog); });
+            indexing.HorizontalAlignment=HorizontalAlignment.Left;
+            indexing.Margin=new Thickness(0,8,0,0);
+            panel.Children.Add(indexing);
+            panel.Children.Add(feedback);
+            panel.Children.Add(makeButton("Close",dialog.Close));
+            dialog.ShowDialog();
+        }
+
+        Dictionary<string,object> ReadKeywordTargets() {
+            if(keywordSettings==null||!File.Exists(keywordSettings))return new Dictionary<string,object>();
+            var all=Data.Read(keywordSettings);
+            object value;
+            return all.TryGetValue(file.Substring(root.Length+1).Replace('\\','/'),out value)&&value is Dictionary<string,object>?
+                (Dictionary<string,object>)value:new Dictionary<string,object>();
+        }
+
+        void OpenKeywordTargets(Window owner) {
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Target keywords",out panel);
+            dialog.Owner=owner;
+            var defaults=ReadKeywordTargets();
+            var primary=WidgetText(panel,"Main search phrase",Data.Get(defaults,"primary"));
+            primary.MaxLength=180;
+            var related=WidgetText(panel,"Related searches or questions (one per line)",Data.Get(defaults,"related"),true);
+            related.MaxLength=800;
+            related.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            var include=WidgetText(panel,"Keywords to include in the page text (one per line, up to 15)",Data.Get(defaults,"include"),true);
+            include.MaxLength=1600;
+            include.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+            var html=EditedText();
+            var fields=SitePageField.Read(html);
+            Func<string,string> value=label=>String.Join(" ",fields.Where(field=>field.Label==label).Select(field=>field.Value));
+            var title=WidgetText(panel,"SEO title",value("Page title"));
+            var description=WidgetText(panel,"Search description",value("Search description"),true);
+            var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8),
+                Text="Choose a phrase that matches what this page helps people find. Saved homepage targets also guide AI drafts."};
+            panel.Children.Add(feedback);
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Save keyword targets",delegate {
+                SaveKeywordTargets(primary.Text.Trim(),related.Text.Trim(),include.Text.Trim());
+                feedback.Text="Targets saved for this page. Rewrite with AI uses them automatically.";
+            }));
+            actions.Children.Add(makeButton("Check keyword use",delegate {
+                string phrase=primary.Text.Trim();
+                Func<string,string> phrasePattern=p=>@"(?<![\p{L}\p{N}])"+String.Join(@"\s+",Regex.Split(p.Trim(),@"\s+").Select(Regex.Escape))+@"(?![\p{L}\p{N}])";
+                string pageText=SitePageField.MainCopy(html);
+                var extra=include.Text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(k=>k.Trim()).Where(k=>k!="").ToArray();
+                string keywordReport=extra.Length==0?"":" Keywords in the page text: "+String.Join(" · ",extra.Select(k=>{
+                    int count=Regex.Matches(pageText,phrasePattern(k),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant).Count;
+                    return (count>0?"✔ ":"✖ ")+k+(count>0?" ("+count+"×)":" (missing)");}))+".";
+                if(phrase=="") {feedback.Text=extra.Length==0?"Enter your main search phrase first.":keywordReport.Trim();return;}
+                string pattern=phrasePattern(phrase);
+                var areas=new[]{new[]{"SEO title",title.Text},new[]{"Main heading",value("Main heading")},
+                    new[]{"Page text",SitePageField.MainCopy(html)},new[]{"Search description",description.Text}};
+                var matches=areas.Where(area=>Regex.IsMatch(area[1],pattern,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+                    .Select(area=>area[0]).ToArray();
+                feedback.Text=(matches.Length==0?"Exact phrase absent from the checked text.":"Exact phrase found in "+String.Join(", ",matches)+".")+
+                    " Use it where it reads naturally. Related wording can also describe the topic."+keywordReport+
+                    (SitePageField.DiscouragesIndexing(html)?" This page has a noindex directive.":"");
+            }));
+            actions.Children.Add(makeButton("Apply title and description",delegate {
+                if(String.IsNullOrWhiteSpace(title.Text)||String.IsNullOrWhiteSpace(description.Text))
+                    throw new InvalidOperationException("Enter both a title and a search description.");
+                ApplySeoToolEdit(SitePageField.ApplyHomepageSeo(EditedText(),new HomepageSeo {
+                    title=title.Text.Trim(),description=description.Text.Trim()
+                }));
+                feedback.Text="Title and description updated in the editor. Choose Save changes to keep them.";
+            }));
+            actions.Children.Add(makeButton("Close",dialog.Close));
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        void OpenSearchConsole(Window owner) {
+            string html=EditedText();
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Google Search Console",out panel);
+            dialog.Owner=owner;
+            const string console="https://search.google.com/search-console";
+            Uri canonical=PublicIndexingUrl(SitePageField.PageCanonical(html));
+            var page=WidgetText(panel,"Published page URL",canonical==null?"":canonical.AbsoluteUri);
+            var sitemap=WidgetText(panel,"Published sitemap URL",canonical==null?"":new Uri(canonical,"/sitemap.xml").AbsoluteUri);
+            var feedback=new TextBlock { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,8,0,8) };
+            if(SitePageField.DiscouragesIndexing(html))
+                feedback.Text="This editable page has a noindex directive. Check the live page before requesting indexing.";
+            panel.Children.Add(feedback);
+            Action<TextBox,string> copy=(input,message)=> {
+                Uri address=PublicIndexingUrl(input.Text);
+                if(address==null) {
+                    feedback.Text="Enter a full public website URL starting with https:// or http://.";
+                    input.Focus();
+                    return;
+                }
+                Clipboard.SetText(address.AbsoluteUri);
+                feedback.Text=message;
+            };
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Add website to Google",delegate { OpenSearchConsoleProperty(dialog,canonical); }));
+            actions.Children.Add(makeButton("Copy page URL",delegate {
+                copy(page,"In Search Console, select your property, paste into URL Inspection, then choose Request indexing.");
+            }));
+            actions.Children.Add(makeButton("Copy sitemap URL",delegate {
+                copy(sitemap,"In Search Console, select your property and open Sitemaps. Enter the sitemap URL or the part after the displayed site prefix.");
+            }));
+            actions.Children.Add(makeButton("Open Search Console",delegate {
+                Process.Start(new ProcessStartInfo(console) {UseShellExecute=true});
+                if(feedback.Text=="")feedback.Text="Sign in and select the Search Console property for your published website.";
+            }));
+            actions.Children.Add(makeButton("Close",dialog.Close));
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        static Uri PublicIndexingUrl(string text) {
+            Uri address;
+            return Uri.TryCreate(text.Trim(),UriKind.Absolute,out address)&&
+                (address.Scheme=="https"||address.Scheme=="http")&&address.HostNameType==UriHostNameType.Dns&&
+                address.Host.Contains(".")&&!address.IsLoopback&&!address.Host.EndsWith(".local",StringComparison.OrdinalIgnoreCase)&&
+                address.UserInfo==""&&address.Fragment==""?address:null;
+        }
+
+        void OpenSearchConsoleProperty(Window owner,Uri pageUrl) {
+            const string console="https://search.google.com/search-console";
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Add website to Google Search Console",out panel);
+            dialog.Owner=owner;
+            string home=Path.Combine(root,"index.html");
+            bool onHomepage=String.Equals(file,home,StringComparison.OrdinalIgnoreCase);
+            Uri homeUrl=onHomepage?pageUrl:File.Exists(home)?PublicIndexingUrl(SitePageField.PageCanonical(File.ReadAllText(home))):null;
+            var address=WidgetText(panel,"Published website URL",homeUrl!=null?homeUrl.AbsoluteUri:
+                pageUrl==null?"":new Uri(pageUrl,"/").AbsoluteUri);
+            var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8),
+                Text="In Google Search Console, choose Add property, select URL prefix, and paste your published website URL."};
+            panel.Children.Add(feedback);
+            Func<Uri> property=()=> {
+                Uri url=PublicIndexingUrl(address.Text);
+                if(url==null||url.Query!="")
+                    throw new InvalidOperationException("Enter the published website URL without a query string.");
+                return url;
+            };
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Copy URL and open Google",delegate {
+                Clipboard.SetText(property().AbsoluteUri);
+                Process.Start(new ProcessStartInfo(console) {UseShellExecute=true});
+            }));
+            panel.Children.Add(actions);
+            if(onHomepage) {
+                var tag=WidgetText(panel,"Google HTML verification tag (optional)","");
+                panel.Children.Add(makeButton("Insert tag into homepage",delegate {
+                    ApplySeoToolEdit(SitePageField.AddGoogleVerification(EditedText(),tag.Text));
+                    feedback.Text="Tag added to the editor. Save and publish the homepage, then choose Verify in Google Search Console.";
+                }));
+            } else {
+                panel.Children.Add(new TextBlock {Text="For HTML tag verification, open Homepage in the website editor.",
+                    TextWrapping=TextWrapping.Wrap});
+            }
+            var advanced=new Expander {Header="Add directly with Google API access",Foreground=Foreground,Margin=new Thickness(0,10,0,8)};
+            var apiPanel=new StackPanel();
+            var token=new PasswordBox {MinHeight=31};
+            AddWidgetLabel(apiPanel,"Google OAuth access token (Search Console read/write)",token);
+            apiPanel.Children.Add(token);
+            Button submit=null;
+            submit=makeButton("Add property",async delegate {
+                Uri url;
+                try { url=property(); }
+                catch(InvalidOperationException error) { feedback.Text=error.Message;return; }
+                if(token.Password.Trim()=="") { feedback.Text="Enter a Google OAuth access token first.";return; }
+                submit.IsEnabled=false;
+                try {
+                    using(var client=new System.Net.WebClient()) {
+                        client.Headers[System.Net.HttpRequestHeader.Authorization]="Bearer "+token.Password.Trim();
+                        token.Clear();
+                        await client.UploadDataTaskAsync(new Uri("https://www.googleapis.com/webmasters/v3/sites/"+
+                            Uri.EscapeDataString(url.AbsoluteUri)),"PUT",new byte[0]);
+                    }
+                    feedback.Text="Google accepted the property. Open Search Console to check ownership and verify if prompted.";
+                } catch(System.Net.WebException error) {
+                    var response=error.Response as System.Net.HttpWebResponse;
+                    feedback.Text=response==null?"Could not reach Google Search Console. Try again or add the property in your browser.":
+                        "Google returned HTTP "+(int)response.StatusCode+". Check the token permissions and Search Console API access.";
+                    if(response!=null)response.Dispose();
+                } catch(Exception) {
+                    feedback.Text="Could not add the property. Try adding it in your browser.";
+                } finally { submit.IsEnabled=true; }
+            });
+            apiPanel.Children.Add(submit);
+            advanced.Content=apiPanel;
+            panel.Children.Add(advanced);
+            panel.Children.Add(makeButton("Close",dialog.Close));
+            dialog.ShowDialog();
+        }
+
+        void ApplySeoToolEdit(string html) {
+            if(advanced) { source.Text=html;status.Text="Unsaved changes"; }
+            else ApplySectionEdit(html,null);
+        }
+
+        bool EditSeoFile(Window owner,string name,Func<string> create,bool canRegenerate) {
+            string path=Path.Combine(root,name);
+            bool exists=File.Exists(path);
+            if(exists)RequirePlainPath(path);
+            var dialog=new Window { Owner=owner,Title=name,Width=730,Height=550,
+                MaxHeight=SystemParameters.WorkArea.Height-35,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Background=Background,Foreground=Foreground };
+            var panel=new DockPanel { Margin=new Thickness(18) };
+            dialog.Content=panel;
+            var actions=new WrapPanel { Margin=new Thickness(0,8,0,0) };
+            DockPanel.SetDock(actions,Dock.Bottom);
+            panel.Children.Add(actions);
+            var input=new TextBox { Text=exists?File.ReadAllText(path):create(),AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(8) };
+            System.Windows.Automation.AutomationProperties.SetName(input,name+" contents");
+            panel.Children.Add(input);
+            actions.Children.Add(makeButton("Save "+name,delegate {
+                if(String.IsNullOrWhiteSpace(input.Text))throw new InvalidOperationException("Enter file content before saving.");
+                if(!IsPlainSeoFile(path))throw new IOException("This site file cannot be saved safely.");
+                string pending=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    File.WriteAllText(pending,input.Text,new UTF8Encoding(false));
+                    if(File.Exists(path))File.Replace(pending,path,null);
+                    else File.Move(pending,path);
+                } finally { if(File.Exists(pending))File.Delete(pending); }
+                if(!files.Contains(name))files.Add(name);
+                dialog.DialogResult=true;
+            }));
+            if(canRegenerate&&exists)actions.Children.Add(makeButton("Generate from saved pages",delegate { input.Text=create(); }));
+            actions.Children.Add(makeButton("Cancel",dialog.Close));
+            return dialog.ShowDialog()==true;
+        }
+
+        static bool IsPlainSeoFile(string path) {
+            return !File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0;
+        }
+
+        string BuildAiText(bool full) {
+            var index=new StringBuilder("# ").AppendLine(OneLine(siteName));
+            var home=File.ReadAllText(Path.Combine(root,"index.html"));
+            var homeDescription=SitePageField.Read(home).FirstOrDefault(field=>field.Label=="Search description");
+            if(homeDescription!=null&&!SitePageField.DiscouragesIndexing(home))
+                index.AppendLine().Append("> ").AppendLine(OneLine(homeDescription.Value));
+            index.AppendLine().AppendLine(full?"## Page content":"## Pages");
+            Uri origin;
+            Uri.TryCreate(SitePageField.PageCanonical(home),UriKind.Absolute,out origin);
+            int count=0;
+            foreach(string page in SiteFiles(root).Where(IsPage).OrderBy(path=>path,StringComparer.OrdinalIgnoreCase)) {
+                string html=File.ReadAllText(page);
+                if(SitePageField.DiscouragesIndexing(html))continue;
+                var pageFields=SitePageField.Read(html);
+                var title=pageFields.FirstOrDefault(field=>field.Label=="Page title");
+                var description=pageFields.FirstOrDefault(field=>field.Label=="Search description");
+                string relative=page.Substring(root.Length+1);
+                string route="/"+String.Join("/",relative.Split(Path.DirectorySeparatorChar).Select(Uri.EscapeDataString));
+                if(route.EndsWith("/index.html",StringComparison.OrdinalIgnoreCase))route=route.Substring(0,route.Length-10);
+                string url=origin!=null&&(origin.Scheme=="https"||origin.Scheme=="http")&&origin.UserInfo==""?
+                    new Uri(origin,route).AbsoluteUri:route;
+                string name=title==null?route:OneLine(title.Value);
+                if(full) {
+                    index.AppendLine().Append("### ").AppendLine(name).AppendLine(url).AppendLine();
+                    foreach(var field in pageFields.Where(value=>value.MainContent&&value.Attribute==null))
+                        index.AppendLine(OneLine(field.Value)).AppendLine();
+                } else {
+                    index.Append("- [").Append(name.Replace("[","\\[").Replace("]","\\]")).Append("](").Append(url).Append(")");
+                    if(description!=null)index.Append(": ").Append(OneLine(description.Value));
+                    index.AppendLine();
+                }
+                count++;
+            }
+            if(count==0)throw new InvalidOperationException("No saved pages are available for this file. Pages marked noindex are skipped.");
+            return index.ToString();
+        }
+
+        static string OneLine(string value) { return Regex.Replace(value.Trim(),@"\s+"," "); }
+
+        void ApplyFields() {
+            source.Text=EditedText();
+        }
+
+        string EditedText() {
+            return advanced || fields.Count==0 ? source.Text :
+                SitePageField.Apply(source.Text,fields.Select(pair=>new KeyValuePair<SitePageField,string>(pair.Key,pair.Value.Text)));
+        }
+
+        internal static void PrepareCopy(string built, string destination)
+        {
+            if (Directory.Exists(destination))
+            {
+                RequirePlainPath(destination);
+                if (!File.Exists(Path.Combine(destination, "index.html")))
+                    throw new IOException("The manual copy is missing index.html.");
+                return;
+            }
+            string parent = Path.GetDirectoryName(destination);
+            Directory.CreateDirectory(parent);
+            RequirePlainPath(parent);
+            string staging = Path.Combine(parent, ".manual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staging);
+            try
+            {
+                foreach (string input in SiteFiles(built))
+                {
+                    string output = Path.Combine(staging, input.Substring(built.Length + 1));
+                    Directory.CreateDirectory(Path.GetDirectoryName(output));
+                    File.Copy(input, output);
+                }
+                Directory.Move(staging, destination);
+            }
+            finally
+            {
+                if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            }
+        }
+
+        static void RequirePlainPath(string path)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("The website editor cannot follow linked files or folders.");
+        }
+
+        internal static IEnumerable<string> SiteFiles(string directory)
+        {
+            RequirePlainPath(directory);
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                if (Path.GetFileName(file).StartsWith(".", StringComparison.Ordinal)) continue;
+                RequirePlainPath(file);
+                yield return file;
+            }
+            foreach (string child in Directory.EnumerateDirectories(directory))
+            {
+                if (Path.GetFileName(child).StartsWith(".", StringComparison.Ordinal)) continue;
+                foreach (string nested in SiteFiles(child)) yield return nested;
+            }
+        }
+
+        void LoadFile(string relative)
+        {
+            string path = Path.Combine(root, relative);
+            RequirePlainPath(path);
+            string text = File.ReadAllText(path);
+            file = path;
+            source.Text = text;
+            original = source.Text;
+            status.Text = "Editing "+new PageLabelConverter().Convert(relative,null,null,null)+". Save changes keeps your edits on this computer; Publish website puts them live.";
+            if (!advanced) ShowFields();
+            UpdateRegenerate();
+        }
+
+        bool ConfirmPending()
+        {
+            if (file == null || source.Text == original && (advanced||!fields.Any(pair=>pair.Key.Value!=pair.Value.Text))) return true;
+            var choice = Popup.Show(this, "Save changes to " + Path.GetFileName(file) + "?",
+                "Unsaved website edits", MessageBoxButton.YesNoCancel);
+            if (choice == MessageBoxResult.Yes) Save();
+            return choice != MessageBoxResult.Cancel;
+        }
+
+        void Save()
+        {
+            if (file == null) return;
+            string edited=EditedText();
+            if (edited == original) { status.Text="No changes to save."; return; }
+            if(IsPage(file))edited=SitePageField.RefreshManagedSchemas(edited);
+            string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                RequirePlainPath(file);
+                File.WriteAllText(temp, edited, new UTF8Encoding(false));
+                File.Replace(temp, file, null);
+                source.Text = edited;
+                original = source.Text;
+                status.Text = "Saved " + Path.GetFileName(file) + ".";
+                if (!advanced) ShowFields();
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
+        void FindText()
+        {
+            if (String.IsNullOrWhiteSpace(search.Text)) return;
+            int index = source.Text.IndexOf(search.Text, source.SelectionStart + source.SelectionLength, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) index = source.Text.IndexOf(search.Text, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) { status.Text = "Text not found in this file."; return; }
+            source.Focus();
+            source.Select(index, search.Text.Length);
+            source.ScrollToLine(source.GetLineIndexFromCharacterIndex(index));
+            status.Text = "Text selected. Type to replace it.";
+        }
+
+        void RequireHtml()
+        {
+            if (file == null || !Regex.IsMatch(Path.GetExtension(file), @"^\.html?$", RegexOptions.IgnoreCase))
+                throw new InvalidOperationException("Choose an HTML page first.");
+        }
+
+        void ReplacePageText()
+        {
+            RequireHtml();
+            string selected = source.SelectedText;
+            if (String.IsNullOrWhiteSpace(selected) || selected.Contains("<") || selected.Contains(">"))
+                throw new InvalidOperationException("Select the page text you want to replace. Keep the surrounding HTML tags outside the selection.");
+            var dialog = new Window {
+                Owner = this, Title = "Replace page text", Width = 510, Height = 230,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Background, Foreground = Foreground
+            };
+            var panel = new DockPanel { Margin = new Thickness(20) };
+            dialog.Content = panel;
+            var apply = new Button { Content = "Replace text", Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 0) };
+            DockPanel.SetDock(apply, Dock.Bottom);
+            panel.Children.Add(apply);
+            var text = new TextBox { Text = System.Net.WebUtility.HtmlDecode(selected), AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            System.Windows.Automation.AutomationProperties.SetName(text, "Replacement text");
+            panel.Children.Add(text);
+            apply.Click += delegate { dialog.DialogResult = true; };
+            if (dialog.ShowDialog() != true) return;
+            source.SelectedText = System.Net.WebUtility.HtmlEncode(text.Text);
+            source.Focus();
+            status.Text = "Text replaced. Save the file to apply it.";
+        }
+
+        string PickImage(string prefix,Window owner=null) {
+            var picker = new OpenFileDialog { Filter = "Website images|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.svg;*.ico;*.avif" };
+            if (picker.ShowDialog(owner??this) != true) return null;
+            string extension = Path.GetExtension(picker.FileName).ToLowerInvariant();
+            if (!Images.Contains(extension)) throw new InvalidOperationException("Select a supported image file.");
+            string assetDirectory = Path.Combine(root, "manual-assets");
+            Directory.CreateDirectory(assetDirectory);
+            RequirePlainPath(assetDirectory);
+            string name = prefix + "-" + Guid.NewGuid().ToString("N").Substring(0, 12) + extension;
+            File.Copy(picker.FileName, Path.Combine(assetDirectory, name));
+            return "/manual-assets/" + name;
+        }
+
+        void InsertWidget()
+        {
+            RequireHtml();
+            var dialog = new Window {
+                Owner = this, Title = "Insert HTML widget", Width = 560, Height = 330,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Background, Foreground = Foreground
+            };
+            var panel = new DockPanel { Margin = new Thickness(20) };
+            dialog.Content = panel;
+            var hint = new TextBlock { Text = "Paste widget HTML or edit this example.", Margin = new Thickness(0, 0, 0, 8) };
+            DockPanel.SetDock(hint, Dock.Top);
+            panel.Children.Add(hint);
+            var insert = new Button { Content = "Insert widget", IsDefault = true, Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 0) };
+            DockPanel.SetDock(insert, Dock.Bottom);
+            panel.Children.Add(insert);
+            var markup = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = "<details>\r\n  <summary>Read more</summary>\r\n  <p>Your text here.</p>\r\n</details>" };
+            panel.Children.Add(markup);
+            insert.Click += delegate { if (!String.IsNullOrWhiteSpace(markup.Text)) dialog.DialogResult = true; };
+            if (dialog.ShowDialog() != true) return;
+            source.SelectedText = markup.Text;
+            source.Focus();
+            status.Text = "Widget inserted. Save the file to apply it.";
+        }
+
+        internal static void CheckProduction(string project,string blogPath="/blog/")
+        {
+            string route=(blogPath??"").Trim().Trim('/');
+            bool checkBlog=Regex.IsMatch(route,@"\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\z")&&
+                (File.Exists(Path.Combine(project,route,"index.html"))||File.Exists(Path.Combine(project,route+".html")));
+            foreach (string path in SiteFiles(project))
+            {
+                string name = Path.GetFileName(path);
+                if (Regex.IsMatch(name, @"\.html?$", RegexOptions.IgnoreCase)) {
+                    string html=File.ReadAllText(path);
+                    string relative=path.Substring(project.Length+1);
+                    if(Regex.IsMatch(html,@"<a\b[^>]*\sdata-agentic-signup-preview(?:\s|=|>)",RegexOptions.IgnoreCase))
+                        throw new InvalidOperationException(relative+" has a temporary signup link. Add an approved signup destination before publishing.");
+                    if(Regex.Matches(html,@"<meta\b[^>]*>",RegexOptions.IgnoreCase).Cast<Match>()
+                        .Any(meta=>Regex.IsMatch(meta.Value,@"\b(?:noindex|nofollow)\b",RegexOptions.IgnoreCase)))
+                        throw new InvalidOperationException("Production is blocked by preview indexing directives in "+relative+". Edit those directives or choose Preview.");
+                    if(checkBlog) {
+                        var menu=SitePageField.PrimaryMenuLinks(html).ToList();
+                        Uri origin;
+                        if(!Uri.TryCreate(SitePageField.PageCanonical(html),UriKind.Absolute,out origin)||
+                            (origin.Scheme!="https"&&origin.Scheme!="http"))origin=new Uri("https://local.invalid/");
+                        string pagePath="/"+relative.Replace('\\','/');
+                        Uri page=new Uri(origin,pagePath);
+                        int blogLinks=menu.Count(field=> {
+                            Uri target;
+                            return Uri.TryCreate(page,field,out target)&&target.Host==page.Host&&
+                                (target.AbsolutePath.Trim('/')==route||target.AbsolutePath=="/"+route+"/index.html"||
+                                target.AbsolutePath=="/"+route+".html");
+                        });
+                        if(menu.Count>0&&blogLinks!=1)
+                            throw new InvalidOperationException(relative+" must have one Blog link (/"+route+"/) in its menu before publishing.");
+                    }
+                }
+                if (String.Equals(name, "robots.txt", StringComparison.OrdinalIgnoreCase) &&
+                    Regex.IsMatch(File.ReadAllText(path), @"^\s*Disallow\s*:\s*/\s*(?:#.*)?$", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+                    throw new InvalidOperationException("Production is blocked by Disallow: / in robots.txt. Review the crawl rules or choose Preview.");
+            }
+        }
+    }
+}

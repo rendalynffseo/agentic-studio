@@ -1,48 +1,63 @@
 # Agentic Studio for Windows
 
-Double-click **`Agentic Studio.exe`** in the workspace root, or use **`Start-Agentic.cmd`**. This is a native WPF desktop window with a native 3D scene; it does not embed a browser, use Electron, or need the dashboard server.
+Double-click **`Agentic Studio.exe`** in the workspace root, or use **`Start-Agentic.cmd`**. This is a native WPF desktop window with a native 2D village; it does not embed a browser, use Electron, or need the dashboard server.
 
 Keep the executable in this workspace: it uses the adjacent queue scripts, `desktop/Theme.xaml`, templates, and `jobs/` directory. Requires Windows .NET Framework 4.x and Node.js 18+ on PATH. These were available on this computer when built.
 
-## Use the room
+## Use the village
 
-New tasks use a specialist team with one assigned worker per role: 14 core agents and up to four optional agents for blog strategy, blog writing, affiliate placement, and exact-content placement. Open **Agent team** for individual responsibilities, instructions, status, and handoff recipients. **Open AI worker** opens the native Start / continue, pause, stop, connection and live-log controls. The desktop launches a separate signed-in Codex process for each role; VS Code can remain closed. See [worker instructions](WORKER.md).
+**Guild village** opens by default. Select a station to filter its stages and handoffs, or choose **Overview** for the complete stage list. Use **Setup** to check Node.js and open **AI worker** to check your Codex connection.
 
-Each assigned role has its own robot. Optional roles absent from the task are hidden. Only the role with a real running queue task shows working activity. Existing queued tasks offer **Use specialist team** before execution begins; active and completed tasks keep their existing assignments.
+New tasks use a specialist team with one assigned worker per role: 14 core agents and up to four optional agents for blog strategy, blog writing, affiliate placement, and exact-content placement. Open **Agent team** for individual responsibilities, instructions, status, and handoff recipients. **Open AI worker** opens the native Start or continue, pause, stop, connection and live-log controls. The desktop launches a separate signed-in Codex process for each role; VS Code can remain closed. See [worker instructions](WORKER.md).
+
+Existing queued tasks offer **Use specialist team** before execution begins. Active and completed tasks keep their existing assignments.
 
 New tasks automatically choose from all 13 installed source templates. The choice appears as a **TEMPLATE SELECTED** event and `template-selection.json` deliverable. Include your preferred palette or layout in the task instructions to guide the selection. The planning agent reviews the choice before development. This behavior is supplied by the queue script, so the existing desktop executable picks it up without a rebuild.
 
-### Move around
+### Zoom and station status
 
-- **Left-drag** empty room space to orbit and tilt the view. Choose **Move** to make left-drag pan instead.
-- **Right-drag, middle-drag, or Shift + left-drag** pans the view.
-- **Scroll** to zoom, or use the **− / ＋ buttons and zoom slider**. Zoom is limited to 55–190%.
-- **Reset view**, **R**, or double-click empty room space restores the camera.
-- When the scene has keyboard focus: arrow keys rotate/tilt, Shift + arrows pans, + / − zooms, and Space toggles motion.
-- Touch manipulation supports pan, pinch zoom, and rotation. Physical touch gestures were not verified on this computer.
+Scroll over the village or use **Zoom in** and **Zoom out**. Above 100%, drag the village to reach offscreen stations. The minimap outline follows the visible area. **Reset zoom** recenters the village and restores the full view.
 
-### Agents and motion
-
-Every station has a robot with articulated arms, legs, head movement, and blinking indicators. Standby robots patrol locally; blocked robots wait with amber eyes. A station with an actual `running` task sends its robot to a desk, animates typing, and shows moving activity packets along its corridor. Those work packets stop when the task is no longer running. Completed stations show green robot indicators.
-
-Station labels distinguish **Standby**, **Needs input**, **Working**, and **Complete**. The robots' ambient movements are decoration, not progress or evidence that an AI worker is connected. The queue counters and agent statuses remain authoritative.
-
-**Motion: on/off** pauses or resumes the robots and rotating hub. Camera controls continue to work while motion is paused. Animation updates are skipped while the app is minimized.
+Robots walk the village streets while the village is visible. Station labels show the status of real workflow stages. The selected task?s primary action is shown above Task tools. Expand Task tools to edit, deploy, or manage the task.
 
 ### Manage tasks
 
-Use **Content writer** to paste your own copy. Choose exact supplied content or supplied content with agent-written gap sections. Add multiple blocks and leave page/section on auto for the agent to decide placement. Saving requeues stage 06 and later checks; it does not publish changes. The same option is included in New task. See [user-content instructions](../templates/USER-CONTENT.md).
+Use **Use my own text** to paste your own copy. Choose exact supplied content or supplied content with agent-written gap sections. Add multiple blocks and leave page/section on auto for the agent to decide placement. Saving requeues stage 06 and later checks; it does not publish changes. The same option is included in New task. See [user-content instructions](../templates/USER-CONTENT.md).
 
 - **New task** opens a native website brief form. Enter the website name, business/topic, and offer. Creating a task initializes a real queue job.
 - Click **Dock, Planning, Research, Review, Work, or Complete** to filter the agent handoffs. The number at a station is the number of unfinished stages assigned there; it is not a count of active AI processes.
 - The top counters show completed stages, tasks actually marked running, and failed tasks needing attention. There are no simulated usage, ranking, or performance numbers.
-- **Edit brief** edits a job before execution starts. Saving a previously failed intake brief returns it to the queue.
+- **More options → Edit website details** edits a job before execution starts. Saving a previously failed intake brief returns it to the queue.
 - **Open folder** opens the actual job folder. Deliverables open as text in a native window; HTML is not executed.
 - The app checks the job files every two seconds. Start the native AI worker for the selected job and watch its actual handoffs appear.
 
-The native AI worker can execute tasks directly. Open **AI** in the left rail or **Start / continue task** in the inspector, confirm sign-in, and click **Start / continue**. The engine runs hidden; its real output appears in the panel. No prompt copying or VS Code window is needed.
+The native AI worker can execute tasks directly. Open **AI worker** in the sidebar, confirm sign-in, and click **Start or continue**. The worker streams output into the panel.
 
 Like the CLI queue, use one writer/orchestrator at a time. The brief locks when any task has started or completed; ask the orchestrator to reopen intake before revising work that has already begun. The worker follows deployment_authorized in each task and stops with a real blocker if required access or permissions are missing.
+
+## Draft more homepage content
+
+In **Website tools → Edit website**, select **Homepage** and choose **Rewrite homepage with AI**. Choose a finished homepage length between 2,000 and 5,000 words. The range includes the existing homepage copy. The draft must bring the whole page into the selected range. **Use draft** places it in the editor. Repeating the action replaces the prior AI draft section, while the original homepage copy and links stay in place. Save the editable copy before previewing or publishing it. The tool respects supplied-only copy mode.
+
+Enter an optional target search phrase. The draft proposes a search intent, SEO title, search description, and descriptive sections using approved internal page destinations. You can choose whether to apply the SEO title and description when you use the draft. Check facts and measure organic performance after publishing.
+
+Use **AI provider** to switch between OpenAI Codex, DeepSeek, and Google Gemini. Choose a listed model or enter a supported model ID. **Save AI settings** remembers the provider and model on this PC. Codex uses your existing sign-in. For DeepSeek or Gemini, paste the provider's API key into the draft dialog. The app uses the key for that dialog without saving it to disk.
+
+## Edit the header, menu, banner, and footer
+
+Open **Website tools → Edit website** and choose a page. **Content** opens directly on the page’s headings, paragraphs, and links. Click the text you want to edit. **Header banner · all pages** and **Footer banner · all pages** let you choose one image and save it across the editable site. Choosing a new shared banner replaces the previous shared banner in the same position.
+
+**Page settings** contains the per-page options for images, link destinations, site header, navigation menu, footer, and search appearance. Edit page text in **Content**. Each navigation menu card keeps its link text and address together.
+
+In **Content ? Add to page**, add a heading, paragraph, image, or button. New blocks appear at the end of the page’s main content. **Preview in browser** opens a local view of the selected page with your unsaved edits. Click it again after making more changes to open a fresh preview. Use **Save changes** to keep your work in the editable copy, then **Deploy to Vercel** for Vercel.
+
+## Optional SEO tools
+
+In the website editor, **SEO tools** offers optional FAQ questions, matching FAQ schema, and WebPage schema based on the selected page’s title and canonical URL. It also lets you review and save `robots.txt`, `llms.txt`, and `llms-full.txt` in the editable site. The AI text files use saved pages and omit pages with `noindex`. Nothing is published by these tools.
+
+## Deploy website edits
+
+Use **Deploy to Vercel** in the editor, or **Publish website** / **Publish changes** in the main window. All tasks for the same domain share one website folder, so publishing from any of them publishes the same, latest website. The window lists existing projects on the connected Vercel team. Choose the intended project and connect it, then use **Create preview**. Agentic Studio shows Vercel's result with buttons to open or copy the URL. Production requires confirmation and shows any indexing issue that blocks publishing. The last successful preview and production links are saved separately in each task’s artifacts.
 
 ## Rebuild
 
@@ -56,4 +71,4 @@ The compiler is the Windows .NET Framework compiler; no dependency download or a
 
 The native data/interoperability check is `Agentic Studio.exe --self-test`; it saves `desktop/self-test-result.txt`. Queue and local dashboard tests remain available with `npm test`.
 
-`Agentic Studio.exe --scene-test` checks camera transforms, station projections, zoom limits, robot movement, queue-linked work effects, and animation toggling without changing jobs. `desktop/check-ui.ps1` verifies physical mouse orbit/pan/zoom and native controls against an open app; it briefly moves the pointer during the check.
+`Agentic Studio.exe --scene-test` checks village zoom limits, station selection, and walking sprites without changing jobs. `desktop/check-ui.ps1` checks the native controls and briefly moves the mouse to exercise wheel zoom and verify that dragging pans only when zoomed in.

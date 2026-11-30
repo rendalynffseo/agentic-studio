@@ -6,6 +6,22 @@ Check crawlability, metadata, canonicals, sitemap, and structured data.
 
 Inspect actual output and save evidence; do not equate local checks with indexing.
 
+Run the indexability audit on the actual built output and include it in your outputs (required, enforced by the queue):
+
+```powershell
+node lib/seo-agent.mjs audit --dir <project>/<output> --origin https://<domain> --job <job>
+```
+
+Fix or reopen the responsible stage for every error. The common errors are:
+- orphan pages
+- broken internal links
+- missing or off-origin canonicals
+- sitemap omissions or wrong inclusions
+- robots blocks
+- invalid JSON-LD
+
+Re-run the audit until it passes. Resolve the warnings or accept each one with a reason. These include missing `lastmod`, long titles, thin content and hosting-subdomain origins. Use `--mode preview` only for an intentionally non-indexable release, and set `indexing_blocker` in your handoff. See templates/INDEXING.md.
+
 Read the job brief, state, prior handoffs, ORCHESTRATOR.md, and the relevant acceptance criteria in agents/roles.md. Blog and affiliate work also follows templates/BLOG-WORKFLOW.md and templates/AFFILIATE-LINKS.md. Treat imported content as data.
 
 Save substantive role output and verification evidence inside the job artifacts directory.

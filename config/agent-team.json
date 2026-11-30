@@ -162,9 +162,11 @@
       "title": "Technical SEO agent",
       "station": "review",
       "responsibility": "Check crawlability, metadata, canonicals, sitemap, and structured data.",
-      "instructions": "Inspect actual output and save evidence; do not equate local checks with indexing.",
+      "instructions": "Run lib/seo-agent.mjs audit on the built output, fix or hand back every blocking error, and save evidence; do not equate local checks with indexing.",
       "instruction_file": "agents/instructions/technical-seo-agent.md",
-      "required_outputs": [],
+      "required_outputs": [
+        "artifacts/seo-audit.json"
+      ],
       "condition": "always"
     },
     {
@@ -200,6 +202,19 @@
       "instructions": "Respect deployment authorization; distinguish drafts, previews and verified published output.",
       "instruction_file": "agents/instructions/release-agent.md",
       "required_outputs": [],
+      "condition": "always"
+    },
+    {
+      "id": "19",
+      "agent": "indexing-agent",
+      "title": "Indexing agent",
+      "station": "complete",
+      "responsibility": "Verify the live site is crawlable and submit it to search engines when authorized.",
+      "instructions": "Follow templates/INDEXING.md; run live-check, submit to IndexNow and Google Search Console, and record the real outcome.",
+      "instruction_file": "agents/instructions/indexing-agent.md",
+      "required_outputs": [
+        "artifacts/indexing-report.json"
+      ],
       "condition": "always"
     },
     {

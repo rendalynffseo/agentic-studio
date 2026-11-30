@@ -68,6 +68,8 @@ Inspect rendered pages and responses. Check unique descriptive titles, descripti
 
 Output: technical SEO report plus fixes. Pass when all material issues are resolved or explicitly accepted with reasons, the build still passes, and the production-domain/indexing plan is correct. Never claim a local static check proves Google has indexed a page.
 
+The queue requires `artifacts/seo-audit.json` from `node lib/seo-agent.mjs audit` with `passed: true`. A preview-mode audit is accepted only when the handoff states an `indexing_blocker`.
+
 ## 09 — qa-agent: Independent quality review
 
 For supplied content, independently confirm the actual page/section placement and visible formatting. Rerun exact-content verification against the reviewed build and include the user_content evidence contract. Wording and explicit placement preferences take priority over SEO copy edits. A previous passing report does not replace checking the current output.
@@ -81,6 +83,12 @@ Output: QA report with severity, reproduction steps, evidence, and release recom
 Prepare the concrete build, final URL mapping, production environment, canonical/robots/sitemap settings, rollback steps, and analytics requirements. Follow existing user authorization. If permitted, deploy and verify live HTTP responses, key pages, assets, indexing directives, and conversion flows. Never expose secrets in reports.
 
 Output: release record labeled `ready_for_release` or `live_verified`. Pass for readiness when the reviewed artifact and exact remaining release action are documented; pass for live verification only with actual deployed checks. Request approval only when existing authorization does not cover the external action or the environment requires it.
+
+## 19 — indexing-agent: Discovery and submission
+
+Run `seo-agent live-check` against the live production origin. Then, when deployment is authorized and `indexing_submission` is not `off`, submit the crawlable URLs to IndexNow and the sitemap to Google Search Console. Follow templates/INDEXING.md.
+
+Output: `artifacts/indexing-report.json` with status `submitted`, `ready_pending_deployment` or `blocked`, plus tool evidence, manual Search Console actions and a recheck date. Pass `submitted` only with a real, non-dry-run accepted submission. Submission is not evidence of indexing.
 
 ## 11 — measurement-agent: CTR and continuous improvement
 

@@ -9,6 +9,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using System.Windows.Media.Imaging;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
@@ -22,6 +23,9 @@ namespace AgenticStudio {
         readonly Dictionary<string, Point3D> positions = new Dictionary<string, Point3D>();
         readonly OrthographicCamera camera = new OrthographicCamera(new Point3D(19,24,30), new Vector3D(-19,-23,-28), new Vector3D(0,1,0), 25);
         readonly List<AgentActor> actors = new List<AgentActor>();
+        readonly List<AgentActor> villagers = new List<AgentActor>();
+        static readonly Point[] VillageLoop = { new Point(-9.2,2.8), new Point(9.2,2.8),
+            new Point(9.2,9.6), new Point(-9.2,9.6) };
         readonly DispatcherTimer animation = new DispatcherTimer(DispatcherPriority.Background);
         readonly Stopwatch clock = new Stopwatch();
         readonly Dictionary<string,string> agentStates = new Dictionary<string,string>();
@@ -46,22 +50,22 @@ namespace AgenticStudio {
             public List<TranslateTransform3D> Packets=new List<TranslateTransform3D>();
             public List<ScaleTransform3D> PacketScales=new List<ScaleTransform3D>();
         }
-        static readonly Color Ivory = C("#c8c4b7"), White = C("#e5e0d3"), Steel = C("#555d5c"), Dark = C("#272f30"), Gold = C("#e5bc6c"), Mint = C("#92c4b2");
+        static readonly Color Ivory = C("#efd299"), White = C("#fff1bf"), Steel = C("#8b5340"), Dark = C("#594335"), Gold = C("#f9cd72"), Mint = C("#9fdaad");
         public OperationsScene() {
             Focusable=true;FocusVisualStyle=null;IsManipulationEnabled=true;MotionEnabled=true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(this,"OperationsScene");
             System.Windows.Automation.AutomationProperties.SetName(this,"Interactive 3D operations room");
             ClipToBounds = true;
-            Background = new RadialGradientBrush(C("#1b2324"), C("#090d10"));
+            Background = new RadialGradientBrush(C("#a3b578"), C("#526346"));
             viewport.Camera = camera;
-            world.Children.Add(new AmbientLight(C("#7e8584")));
+            world.Children.Add(new AmbientLight(C("#98937c")));
             world.Children.Add(new DirectionalLight(C("#ffedcf"), new Vector3D(-3,-6,-4)));
-            world.Children.Add(new DirectionalLight(C("#778d9d"), new Vector3D(3,-2,1)));
+            world.Children.Add(new DirectionalLight(C("#8b856f"), new Vector3D(3,-2,1)));
             var visual = new ModelVisual3D(); visual.Content = world; viewport.Children.Add(visual);
             Children.Add(viewport); Children.Add(labels);
-            // The floor, corridors, furniture, robots and hub are native WPF 3D meshes.
-            Cylinder(0,-0.9,1,13.5,.18,64,C("#0c1215"));
+            Terrain();
             Corridor(-6,0,0,0); Corridor(0,-6,0,0); Corridor(6,0,0,0); Corridor(4.5,6.2,0,0); Corridor(-4.5,6.2,0,0);
+            BuildVillage();
             Room(-6,0,0); Room(0,-6,1); Room(6,0,2); Room(4.5,6.2,3); Room(-4.5,6.2,4);
             Hub();
             Robots("dock",-6,1.35,-6.95,-.55,0);
@@ -70,12 +74,13 @@ namespace AgenticStudio {
             Robots("review",7.45,.85,6.8,-.55,0);
             Robots("work",4.15,7.75,4.2,7.4,0);
             Robots("complete",-4.7,7.7,-4.5,7.55,0);
-            AddLabel("dock", "01", "Dock", new Point3D(-6,1.2,1.4));
+            WalkVillage(0);
+            AddLabel("dock", "01", "Intake", new Point3D(-6,1.2,1.4));
             AddLabel("planning", "02", "Planning", new Point3D(0,4.5,0));
             AddLabel("research", "03", "Research", new Point3D(0,1.5,-6));
             AddLabel("review", "04", "Review", new Point3D(6,1.1,1.4));
-            AddLabel("work", "05", "Work", new Point3D(4.5,3,6.2));
-            AddLabel("complete", "06", "Complete", new Point3D(-4.5,.9,7.7));
+            AddLabel("work", "05", "Production", new Point3D(4.5,3,6.2));
+            AddLabel("complete", "06", "Release", new Point3D(-4.5,.9,7.7));
             SizeChanged += delegate { UpdateCamera(); };
             Loaded += delegate {UpdateCamera();clock.Start();previousFrame=clock.Elapsed.TotalSeconds;animation.Start();};
             Unloaded += delegate {animation.Stop();clock.Stop();};
@@ -115,59 +120,132 @@ namespace AgenticStudio {
         void Bar(double x1,double z1,double x2,double z2,double y,double w,double h,Color color) {
             double dx=x2-x1,dz=z2-z1; Box((x1+x2)/2,y,(z1+z2)/2,Math.Sqrt(dx*dx+dz*dz),h,w,color,-Math.Atan2(dz,dx)*180/Math.PI,false);
         }
-        void Corridor(double x1,double z1,double x2,double z2) {
-            Bar(x1,z1,x2,z2,-.1,1.65,.32,Steel);Bar(x1,z1,x2,z2,.08,1.45,.1,Ivory);
-            double dx=x2-x1,dz=z2-z1,l=Math.Sqrt(dx*dx+dz*dz),nx=-dz/l*.66,nz=dx/l*.66;
-            Bar(x1+nx,z1+nz,x2+nx,z2+nz,.55,.08,.08,White);Bar(x1-nx,z1-nz,x2-nx,z2-nz,.55,.08,.08,White);
-            for(int i=1;i<5;i++){double t=i/5.0;Box(x1+dx*t+nx,.3,z1+dz*t+nz,.12,.65,.12,Steel);Box(x1+dx*t-nx,.3,z1+dz*t-nz,.12,.65,.12,Steel);}
-        }
-        void Room(double x,double z,int type) {
-            Cylinder(x,-.34,z,3.22,.54,10,Dark); Cylinder(x,-.04,z,3.28,.13,10,Ivory); Cylinder(x,.06,z,3.08,.1,10,C("#666960"));
-            // Tile grid and layered exterior trim.
-            for(int i=-3;i<=3;i++){
-                double p=i*.7, half=Math.Sqrt(Math.Max(0,8.1-p*p));
-                Box(x+p,.122,z,.018,.012,half*2,C("#454b45"));Box(x,.123,z+p,half*2,.012,.018,C("#454b45"));
-            }
-            for(int i=0;i<10;i++){
-                double a=(i+.5)*Math.PI*2/10, a1=i*Math.PI*2/10,a2=(i+1)*Math.PI*2/10;
-                double x1=x+3.02*Math.Cos(a1),z1=z+3.02*Math.Sin(a1),x2=x+3.02*Math.Cos(a2),z2=z+3.02*Math.Sin(a2);
-                bool back=Math.Sin(a)<-.15 || Math.Cos(a)<-.8;
-                double height=back?2.55:.55;
-                Bar(x1,z1,x2,z2,.18+height/2,.16,height,Ivory);
-                Bar(x1,z1,x2,z2,.19+height,.22,.1,White);
-                Bar(x1,z1,x2,z2,-.22,.12,.13,Steel);
-                Box(x1,.2+height/2,z1,.16,height+.14,.19,White);
-                if(back){
-                    double px=x+2.84*Math.Cos(a),pz=z+2.84*Math.Sin(a),angle=-a*180/Math.PI+90;
-                    Box(px,1.6,pz,.5,.92,.1,Dark,angle,false);
-                    for(int row=0;row<4;row++) Box(px,1.4+row*.14,pz+.06,.32,.026,.13,row==1?Mint:Steel,angle,row==1);
+        void Terrain() {
+            const int size = 512;
+            var pixels = new byte[size * size * 4];
+            var random = new Random(73);
+            for (int row = 0; row < size; row++) {
+                for (int col = 0; col < size; col++) {
+                    double x = col / (double)size * 28 - 14;
+                    double z = row / (double)size * 28 - 14;
+                    double edge = Math.Sin(x * 1.1 + z) * .20 + Math.Cos(z * 1.7) * .13;
+                    bool meadow = (x + 5) * (x + 5) / 27 + (z - 3) * (z - 3) / 32 + edge < 1 ||
+                                  (x - 6) * (x - 6) / 31 + (z + 3) * (z + 3) / 34 + edge < 1;
+                    int grain = random.Next(-17, 18) + (int)(Math.Sin(x * 3 + z * 2) * 5);
+                    int index = (row * size + col) * 4;
+                    pixels[index] = (byte)((meadow ? 62 : 94) + grain);
+                    pixels[index + 1] = (byte)((meadow ? 126 : 171) + grain);
+                    pixels[index + 2] = (byte)((meadow ? 103 : 207) + grain);
+                    pixels[index + 3] = 255;
                 }
             }
-            // Modular desks and terminal displays.
-            Workstation(x-.95,z-1.35,0); Workstation(x+.8,z-1.35,0);
-            ServerRack(x-2.1,z-.55); Plant(x+2.05,z-.8);
-            if(type==0){ Workstation(x,z+.65,0); }
-            if(type==1){ Cylinder(x,.55,z+.3,.85,.8,16,Dark);Cylinder(x,1,z+.3,.97,.12,24,Gold,true);Cylinder(x,1.12,z+.3,.68,.12,24,Ivory); Hologram(x,2,z+.3); }
-            if(type==2){ Cylinder(x,.43,z+.6,.92,.48,16,Ivory);Cylinder(x,.72,z+.6,.85,.1,24,Gold,true);Cylinder(x,1.05,z+.6,.48,.55,8,Dark); }
-            if(type==3){ Box(x,.85,z+.4,1.8,.14,1.1,White);Box(x,.47,z+.4,.25,.7,.55,Steel);Box(x+1.65,.85,z+.1,.24,1.4,.25,Gold);Box(x+1.4,1.5,z+.1,.8,.2,.25,Steel); }
-            if(type==4){ Workstation(x,z+.6,0);Plant(x+1.7,z+1.1); }
-            // Front edge light bars.
-            for(int i=0;i<3;i++)Box(x-1.3+i*1.2,-.23,z+2.65,.5,.055,.08,White,0,true);
+            var image = BitmapSource.Create(size, size, 96, 96, PixelFormats.Bgra32, null, pixels, size * 4);
+            image.Freeze();
+            var brush = new ImageBrush(image);
+            brush.Freeze();
+            var surface = new MeshGeometry3D {
+                Positions = new Point3DCollection(new[] { new Point3D(-14,-.06,-14), new Point3D(14,-.06,-14),
+                    new Point3D(14,-.06,14), new Point3D(-14,-.06,14) }),
+                TextureCoordinates = new PointCollection(new[] { new Point(0,0), new Point(1,0), new Point(1,1), new Point(0,1) }),
+                TriangleIndices = new Int32Collection(new[] { 0,2,1,0,3,2 })
+            };
+            surface.Freeze();
+            var floor = new GeometryModel3D(surface, new DiffuseMaterial(brush));
+            floor.Freeze();
+            world.Children.Add(floor);
+            for (int i = 0; i < 34; i++) {
+                double x = random.NextDouble() * 24 - 12, z = random.NextDouble() * 24 - 12;
+                if (Math.Abs(x) + Math.Abs(z) < 3) continue;
+                var color = i % 3 == 0 ? C("#dac4f1") : C("#fff0b1");
+                Box(x,.045,z,.12,.08,.10,color,25,false);
+                Box(x+.12,.03,z+.09,.11,.055,.09,color,50,false);
+            }
         }
-        void Workstation(double x,double z,double a) {
-            Box(x,.88,z,1.25,.13,.74,White);Box(x-.43,.49,z,.11,.7,.6,Steel);Box(x+.43,.49,z,.11,.7,.6,Steel);
-            Box(x,1.19,z-.13,.1,.44,.1,Steel);Box(x,1.43,z-.16,.77,.47,.09,Dark);
-            Box(x,1.43,z-.1,.65,.34,.018,C("#263f40"),0,true);
-            for(int i=0;i<3;i++) Box(x-.15,1.34+i*.08,z-.083,.28+i*.06,.017,.012,Mint,0,true);
-            Box(x,.967,z+.16,.43,.03,.19,C("#777e73"));Cylinder(x,.44,z+.65,.25,.08,10,Steel);Box(x,.71,z+.8,.43,.47,.09,Dark);Cylinder(x,.23,z+.65,.05,.4,8,Steel);
+        void Corridor(double x1,double z1,double x2,double z2,double width=1.2) {
+            Bar(x1,z1,x2,z2,-.006,width,.055,C("#d6b57a"));
+            double dx=x2-x1,dz=z2-z1;
+            for(int i=1;i<8;i++){
+                double t=i/8.0;
+                Box(x1+dx*t,.027,z1+dz*t,.32,.05,.29,i%2==0?Ivory:C("#c39c6e"),i*33,false);
+            }
         }
-        void ServerRack(double x,double z) {
-            Box(x,.96,z,.55,1.65,.53,Steel);Box(x,.96,z+.28,.44,1.5,.03,Dark);
-            for(int i=0;i<6;i++){Box(x, .36+i*.22,z+.31,.34,.11,.03,C("#68736e"));Box(x-.11,.36+i*.22,z+.34,.035,.035,.02,Mint,0,true);}
+        void BuildVillage() {
+            for (int i=0;i<VillageLoop.Length;i++) {
+                var start=VillageLoop[i];var end=VillageLoop[(i+1)%VillageLoop.Length];
+                Corridor(start.X,start.Y,end.X,end.Y,1.85);
+                Cylinder(start.X,.015,start.Y,.91,.028,12,C("#d6b57a"));
+            }
+            Cottage(-7.5,-6.1,C("#a65f49"));
+            Cottage(6.8,-6.7,C("#617d82"));
+            Cottage(-11.5,6.6,C("#90714e"));
+            Cottage(11.5,5.9,C("#8b5b67"));
+            for (int i=0;i<4;i++) {
+                var corner=VillageLoop[i];
+                double outer=corner.X+Math.Sign(corner.X)*1.15;
+                Box(outer,.58,corner.Y,.12,1.16,.12,Steel);
+                Box(outer,1.16,corner.Y,.24,.25,.24,Gold,0,true);
+                Box(outer,1.32,corner.Y,.31,.09,.31,Dark);
+                Robot("", "", corner.X, corner.Y, 0, 0, .025, resident:true);
+            }
+        }
+        void Cottage(double x,double z,Color roof) {
+            Box(x,.09,z,2.78,.18,1.98,C("#a89576"));
+            Box(x,.86,z,2.56,1.48,1.76,Ivory);
+            foreach (double offset in new[]{-1.21,1.21}) {
+                Box(x+offset,.9,z+.89,.13,1.47,.08,Steel);
+                Box(x+offset,.9,z-.89,.13,1.47,.08,Steel);
+            }
+            Box(x,1.47,z+.88,2.62,.14,.09,Steel);
+            Box(x,.63,z+.9,.54,1.0,.11,Dark);
+            foreach (double offset in new[]{-.83,.83}) {
+                Box(x+offset,.98,z+.91,.42,.46,.09,Steel);
+                Box(x+offset,.98,z+.975,.30,.34,.05,Gold);
+                Box(x+offset,.98,z+1.008,.30,.045,.02,Steel);
+            }
+            var corners=new[]{
+                new Point3D(x-1.48,1.50,z-1.08),new Point3D(x+1.48,1.50,z-1.08),
+                new Point3D(x,2.50,z-1.08),new Point3D(x-1.48,1.50,z+1.08),
+                new Point3D(x+1.48,1.50,z+1.08),new Point3D(x,2.50,z+1.08)
+            };
+            Mesh(corners,new[]{0,2,1,3,4,5,0,3,5,0,5,2,2,5,4,2,4,1},roof,false);
+            Box(x+.64,2.03,z-.42,.34,1.05,.36,Steel);
+            Box(x+.64,2.58,z-.42,.44,.13,.46,Dark);
+            Plant(x+1.44,z+1.05);
+        }
+        void Room(double x,double z,int type) {
+            var awnings = new[] { C("#b75d58"), C("#668492"), C("#837295"), C("#b68045"), C("#688361") };
+            Cylinder(x,-.015,z,2.7,.13,18,C("#aa895d"));
+            Cylinder(x,.051,z,2.58,.06,18,C("#d9bd83"));
+            double back=z-1.65;
+            Box(x,.64,back,2.8,1.14,.84,Ivory);
+            for(int side=-1;side<=1;side+=2){
+                Box(x+side*1.32,.74,back,.14,1.42,.9,Steel);
+                Box(x+side*.75,.69,back+.43,.41,.42,.045,Dark);
+                Box(x+side*.75,.69,back+.46,.31,.31,.035,Gold);
+            }
+            for(int i=0;i<7;i++)
+                Box(x-1.26+i*.42,1.32-i%2*.01,back+.1,.43,.16,1.34,i%2==0?awnings[type]:White);
+            Box(x,1.42,back-.2,2.95,.13,.55,awnings[type]);
+            Counter(x-.9,z-.45,awnings[type]); Counter(x+.84,z-.48,awnings[type]);
+            Plant(x+2.04,z-.58); Plant(x-2.1,z+.65);
+            Cylinder(x+.95,.28,z+1.18,.28,.48,8,Steel);
+            Cylinder(x+.95,.48,z+1.18,.285,.07,8,Dark);
+            if(type==1 || type==4) Counter(x-.75,z+.68,awnings[type]);
+        }
+        void Counter(double x,double z,Color accent) {
+            Box(x,.48,z,1.22,.70,.69,Steel);
+            Box(x,.86,z,1.35,.13,.78,Ivory);
+            Box(x,.63,z+.355,1.04,.21,.028,accent);
+            for(int i=0;i<3;i++)
+                Box(x-.37+i*.30,.968+i*.03,z-.08,.22,.10+i*.06,.27,i%2==0?accent:Dark,12*i,false);
         }
         void Plant(double x,double z) {
-            Cylinder(x,.35,z,.24,.4,7,Ivory);
-            for(int i=0;i<7;i++){double a=i*2.4;Box(x+Math.Cos(a)*.12,.74+i*.035,z+Math.Sin(a)*.13,.12,.6,.19,C("#6a825d"),i*37,false);}
+            Cylinder(x,.19,z,.22,.28,8,Steel);
+            Cylinder(x,.34,z,.26,.095,8,C("#ba7860"));
+            for(int i=0;i<5;i++){
+                double a=i*2.4;
+                Cylinder(x+Math.Cos(a)*.17,.55+i%2*.09,z+Math.Sin(a)*.17,.15,.45,6,i%2==0?C("#6e9851"):C("#507344"));
+            }
         }
         void Part(Model3DGroup parent,Transform3D transform,Action geometry) {
             var previous=meshTarget;var group=new Model3DGroup{Transform=transform};parent.Children.Add(group);meshTarget=group;geometry();meshTarget=previous;
@@ -176,36 +254,53 @@ namespace AgenticStudio {
             var profiles=Data.Rows(Data.Read(Path.Combine(Data.Root,"config","agent-team.json")),"agents").Where(a=>Data.Get(a,"station")==station).ToList();
             for(int i=0;i<profiles.Count;i++){double offset=(i-(profiles.Count-1)/2.0)*.72;Robot(Data.Get(profiles[i],"agent"),station,x+offset,z+(i%2==0?-.18:.18),workX,workZ,baseY);}
         }
-        void Robot(string assigned,string station,double x,double z,double workX,double workZ,double baseY) {
-            var actor=new AgentActor{Agent=assigned,Station=station,HomeX=x,HomeZ=z,WorkX=workX,WorkZ=workZ,BaseY=baseY,X=x,Z=z,Phase=actors.Count*1.37};actors.Add(actor);
+        void Robot(string assigned,string station,double x,double z,double workX,double workZ,double baseY,bool resident=false) {
+            var roster=resident?villagers:actors;
+            int index=roster.Count;
+            var actor=new AgentActor{Agent=assigned,Station=station,HomeX=x,HomeZ=z,WorkX=workX,WorkZ=workZ,BaseY=baseY,X=x,Z=z,Phase=index*1.37};roster.Add(actor);
             var root=new Model3DGroup();var transform=new Transform3DGroup();transform.Children.Add(actor.VisibilityScale);transform.Children.Add(new RotateTransform3D(actor.Facing));transform.Children.Add(actor.Position);root.Transform=transform;world.Children.Add(root);
             var body=new Model3DGroup{Transform=actor.Bob};root.Children.Add(body);var previous=meshTarget;meshTarget=body;
-            Box(0,.7,0,.42,.49,.33,Ivory);Box(0,.71,.18,.25,.2,.03,Dark);Box(0,.66,.202,.17,.025,.014,Gold,0,true);
+            Color[] cloaks={C("#a45254"),C("#4e7571"),C("#655579"),C("#ad7548"),C("#577694"),C("#79664c")};
+            var cloak=cloaks[index%cloaks.Length];
+            var skin=C("#f3bd8e");var hair=index%2==1?C("#725047"):C("#473742");
+            Cylinder(0,.69,0,.30,.53,8,cloak);
+            Box(0,.57,.24,.44,.09,.06,Dark);Box(0,.57,.275,.115,.105,.035,Gold);
             Part(body,new RotateTransform3D(actor.Head,new Point3D(0,1.04,0)),delegate{
-                Box(0,1.12,0,.5,.36,.4,White);Box(0,1.12,.215,.41,.21,.025,Dark);
-                foreach(double eye in new[]{-.105,.105}){
-                    Box(eye,1.14,.238,.07,.065,.018,Mint,0,true);var model=(GeometryModel3D)meshTarget.Children[meshTarget.Children.Count-1];var material=new MaterialGroup();material.Children.Add(new DiffuseMaterial(actor.Indicator));material.Children.Add(new EmissiveMaterial(actor.Indicator));model.Material=material;model.BackMaterial=material;
-                }
-                Cylinder(0,1.36,0,.035,.16,8,Steel);Cylinder(0,1.46,0,.055,.06,8,Gold,true);
+                Cylinder(0,1.15,0,.32,.43,10,hair);
+                Box(0,1.12,.232,.455,.29,.15,skin);
+                Box(-.17,1.27,.275,.18,.13,.09,hair,14,false);
+                Box(.14,1.30,.28,.21,.12,.09,hair,-13,false);
+                foreach(double eye in new[]{-.106,.106})Box(eye,1.11,.31,.049,.074,.014,Dark);
+                Cylinder(0,1.39,0,.31,.10,10,cloak);
+                Cylinder(0,1.49,0,.214,.17,8,cloak);
+                Box(.06,1.445,.236,.09,.075,.03,Gold);
+                if(resident)return;
+                Box(0,1.64,0,.14,.09,.035,Mint);
+                var model=(GeometryModel3D)meshTarget.Children[meshTarget.Children.Count-1];
+                var material=new EmissiveMaterial(actor.Indicator);model.Material=material;model.BackMaterial=material;
             });
-            Part(body,new RotateTransform3D(actor.LeftArm,new Point3D(-.3,.89,0)),delegate{Box(-.3,.7,0,.13,.42,.16,Steel);Box(-.3,.46,0,.15,.13,.18,Ivory);});
-            Part(body,new RotateTransform3D(actor.RightArm,new Point3D(.3,.89,0)),delegate{Box(.3,.7,0,.13,.42,.16,Steel);Box(.3,.46,0,.15,.13,.18,Ivory);});
-            Part(root,new RotateTransform3D(actor.LeftLeg,new Point3D(-.13,.47,0)),delegate{Box(-.13,.3,0,.14,.32,.17,Steel);Box(-.13,.105,.05,.2,.12,.3,Ivory);});
-            Part(root,new RotateTransform3D(actor.RightLeg,new Point3D(.13,.47,0)),delegate{Box(.13,.3,0,.14,.32,.17,Steel);Box(.13,.105,.05,.2,.12,.3,Ivory);});
+            Part(body,new RotateTransform3D(actor.LeftArm,new Point3D(-.32,.87,0)),delegate{Box(-.32,.71,0,.15,.34,.16,cloak);Box(-.32,.48,.01,.14,.14,.16,skin);});
+            Part(body,new RotateTransform3D(actor.RightArm,new Point3D(.32,.87,0)),delegate{Box(.32,.71,0,.15,.34,.16,cloak);Box(.32,.48,.01,.14,.14,.16,skin);});
+            Part(root,new RotateTransform3D(actor.LeftLeg,new Point3D(-.13,.47,0)),delegate{Box(-.13,.28,0,.17,.31,.19,Dark);Box(-.13,.095,.05,.23,.14,.29,Steel);});
+            Part(root,new RotateTransform3D(actor.RightLeg,new Point3D(.13,.47,0)),delegate{Box(.13,.28,0,.17,.31,.19,Dark);Box(.13,.095,.05,.23,.14,.29,Steel);});
             meshTarget=previous;actor.Position.OffsetX=x;actor.Position.OffsetZ=z;actor.Position.OffsetY=baseY;
+            if(resident)return;
             for(int i=0;i<3;i++){
                 var scale=new ScaleTransform3D(0,0,0);var packet=new TranslateTransform3D();var packetTransform=new Transform3DGroup();packetTransform.Children.Add(scale);packetTransform.Children.Add(packet);Part(world,packetTransform,delegate{Box(0,0,0,.11,.11,.11,Mint,0,true);});actor.Packets.Add(packet);actor.PacketScales.Add(scale);
             }
         }
-        void Hologram(double x,double y,double z){
-            for(int i=0;i<3;i++) Cylinder(x,y+i*.24,z,.46-i*.08,.018,12,Gold,true);
-            Box(x,y+.25,z,.02,.8,.02,Gold,0,true);Box(x,y+.25,z,.55,.02,.02,Gold,0,true);
-        }
         void Hub() {
-            Cylinder(0,.06,0,2.35,.62,12,Dark);Cylinder(0,.4,0,2.4,.14,12,Ivory);Cylinder(0,.53,0,2.03,.13,32,Gold,true);Cylinder(0,.65,0,1.8,.15,32,Dark);Cylinder(0,.75,0,1.45,.12,32,Ivory);Cylinder(0,.83,0,1.22,.05,32,Gold,true);
-            for(int i=0;i<5;i++) {double a=(i*72+15)*Math.PI/180;if(Math.Sin(a)>.4)continue;double x=2*Math.Cos(a),z=2*Math.Sin(a);Box(x,2.3,z,.27,3.8,.3,Ivory);Box(x+.02,2.3,z+.17,.08,3.4,.05,Gold,0,true);}
-            // Open crown around the rotating crystal.
-            for(int i=0;i<16;i++){double a=i*Math.PI*2/16,b=(i+1)*Math.PI*2/16;Bar(2.1*Math.Cos(a),2.1*Math.Sin(a),2.1*Math.Cos(b),2.1*Math.Sin(b),4.1,.24,.24,Steel);}
+            Cylinder(0,.12,0,2.31,.25,14,Steel);
+            Cylinder(0,.37,0,2.05,.27,14,Ivory);
+            Cylinder(0,.52,0,1.57,.09,18,C("#a6946c"));
+            Cylinder(0,.58,0,1.43,.06,18,C("#698e86"));
+            for(int i=0;i<5;i++){
+                double a=i*Math.PI*2/5;
+                double x=1.94*Math.Cos(a),z=1.94*Math.Sin(a);
+                Cylinder(x,.55,z,.16,1.0,8,Steel);
+                Cylinder(x,1.05,z,.21,.15,8,Gold);
+                Box(x,1.19,z,.15,.20,.15,White,20,true);
+            }
             double y=2.15;
             var crystal=new MeshGeometry3D();
             crystal.Positions=new Point3DCollection(new[]{new Point3D(0,y+1.15,0),new Point3D(-.72,y,0),new Point3D(0,y,-.72),new Point3D(.72,y,0),new Point3D(0,y,.72),new Point3D(0,y-.95,0)});
@@ -214,12 +309,12 @@ namespace AgenticStudio {
             crystalRotation=new AxisAngleRotation3D(new Vector3D(0,1,0),0);model.Transform=new RotateTransform3D(crystalRotation);world.Children.Add(model);
         }
         void AddLabel(string id,string number,string title,Point3D position) {
-            var text=new StackPanel();text.Children.Add(new TextBlock{Text=number+"   "+title,Foreground=new SolidColorBrush(C("#ddd9ca")),FontSize=11,FontWeight=FontWeights.SemiBold});text.Children.Add(new TextBlock{Text="0 tasks",Foreground=new SolidColorBrush(C("#8e978f")),FontSize=9,Margin=new Thickness(20,4,0,0)});
-            var b=new Button{Content=text,Background=new SolidColorBrush(C("#161d20")),Foreground=Brushes.White,BorderBrush=new SolidColorBrush(C("#424842")),BorderThickness=new Thickness(1),Padding=new Thickness(11,8,13,8),Cursor=System.Windows.Input.Cursors.Hand,Tag=id};
+            var text=new StackPanel();text.Children.Add(new TextBlock{Text=number+"   "+title,Foreground=new SolidColorBrush(C("#ddd9ca")),FontSize=11,FontWeight=FontWeights.SemiBold});text.Children.Add(new TextBlock{Text="0 tasks",Foreground=new SolidColorBrush(C("#e5d3b1")),FontSize=9,Margin=new Thickness(20,4,0,0)});
+            var b=new Button{Content=text,Background=new SolidColorBrush(C("#40303a")),Foreground=Brushes.White,BorderBrush=new SolidColorBrush(C("#b28a61")),BorderThickness=new Thickness(1),Padding=new Thickness(11,8,13,8),Cursor=System.Windows.Input.Cursors.Hand,Tag=id};
             b.Click+=delegate {if(StationSelected!=null)StationSelected(id);};stations[id]=b;positions[id]=position;labels.Children.Add(b);
         }
         public void UpdateCounts(Dictionary<string,int> counts,string selected) {
-            foreach(var pair in stations){var content=(StackPanel)pair.Value.Content;var subtitle=(TextBlock)content.Children[1];string status=agentStates.ContainsKey(pair.Key)?agentStates[pair.Key]:"pending";subtitle.Text=(counts.ContainsKey(pair.Key)?counts[pair.Key]:0)+" left · "+(status=="running"?"Working":status=="failed"?"Needs input":status=="done"?"Complete":"Standby");subtitle.Foreground=new SolidColorBrush(status=="running"?Mint:status=="failed"?Gold:C("#8e978f"));pair.Value.BorderBrush=new SolidColorBrush(C(pair.Key==selected?"#c2a36c":status=="running"?"#71a99c":"#424842"));pair.Value.Background=new SolidColorBrush(C(pair.Key==selected?"#322b20":"#161d20"));}
+            foreach(var pair in stations){var content=(StackPanel)pair.Value.Content;var subtitle=(TextBlock)content.Children[1];string status=agentStates.ContainsKey(pair.Key)?agentStates[pair.Key]:"pending";subtitle.Text=(counts.ContainsKey(pair.Key)?counts[pair.Key]:0)+" left · "+(status=="running"?"Working":status=="failed"?"Needs input":status=="done"?"Complete":"Standby");subtitle.Foreground=new SolidColorBrush(status=="running"?Mint:status=="failed"?Gold:C("#e5d3b1"));pair.Value.BorderBrush=new SolidColorBrush(C(pair.Key==selected?"#c2a36c":status=="running"?"#71a99c":"#b28a61"));pair.Value.Background=new SolidColorBrush(C(pair.Key==selected?"#322b20":"#40303a"));}
         }
         public void UpdateAgentStates(Dictionary<string,string> states) {
             agentStates.Clear();foreach(var pair in states)agentStates[pair.Key]=pair.Value;
@@ -235,6 +330,7 @@ namespace AgenticStudio {
         }
         void AnimateActors(double time,double dt) {
             if(crystalRotation!=null)crystalRotation.Angle=time*13%360;
+            WalkVillage(time);
             foreach(var a in actors){
                 if(a.State=="inactive")continue;
                 double t=time+a.Phase;bool work=a.State=="running",blocked=a.State=="failed",done=a.State=="done";
@@ -256,6 +352,28 @@ namespace AgenticStudio {
                     var scale=a.PacketScales[i];double visible=work?1:0;scale.ScaleX=visible;scale.ScaleY=visible;scale.ScaleZ=visible;
                     if(work){double f=(t*.22+i/3.0)%1;a.Packets[i].OffsetX=a.HomeX*f;a.Packets[i].OffsetZ=a.HomeZ*f;a.Packets[i].OffsetY=.52+Math.Sin(f*Math.PI)*.18;}
                 }
+            }
+        }
+        void WalkVillage(double time) {
+            double length = 2 * ((VillageLoop[1]-VillageLoop[0]).Length + (VillageLoop[2]-VillageLoop[1]).Length);
+            for (int i=0;i<villagers.Count;i++) {
+                var villager=villagers[i];
+                double distance=(time*1.25+i*length/villagers.Count)%length;
+                for (int j=0;j<VillageLoop.Length;j++) {
+                    var start=VillageLoop[j];
+                    var direction=VillageLoop[(j+1)%VillageLoop.Length]-start;
+                    double segment=direction.Length;
+                    if (distance>=segment) { distance-=segment;continue; }
+                    var position=start+direction*(distance/segment);
+                    villager.Position.OffsetX=position.X;
+                    villager.Position.OffsetZ=position.Y;
+                    villager.Facing.Angle=Math.Atan2(direction.X,direction.Y)*180/Math.PI;
+                    break;
+                }
+                double gait=Math.Sin(time*8+villager.Phase);
+                villager.LeftLeg.Angle=gait*24;villager.RightLeg.Angle=-gait*24;
+                villager.LeftArm.Angle=-gait*19;villager.RightArm.Angle=gait*19;
+                villager.Bob.OffsetY=Math.Abs(gait)*.05;
             }
         }
         public void SetZoom(double value){zoom=Math.Max(.55,Math.Min(1.9,value));UpdateCamera();}
@@ -293,6 +411,20 @@ namespace AgenticStudio {
             scene.Rotate(55,10);if((scene.camera.Position-initial).Length<1||Math.Abs(Canvas.GetLeft(scene.stations["dock"])-labelX)<1)throw new Exception("Orbit or projected station labels did not move.");
             var beforePan=scene.camera.Position;scene.Move(120,70);if((scene.camera.Position-beforePan).Length<1)throw new Exception("Camera pan did not move.");scene.SetZoom(100);if(Math.Abs(scene.ZoomPercent-190)>.001)throw new Exception("Upper zoom limit failed.");scene.SetZoom(.01);if(Math.Abs(scene.ZoomPercent-55)>.001)throw new Exception("Lower zoom limit failed.");scene.ResetView();if((scene.camera.Position-initial).Length>.001||scene.ZoomPercent!=100)throw new Exception("Reset did not restore the initial view.");
             scene.AnimateActors(1,.1);double actorX=scene.actors[0].X;scene.AnimateActors(2,.1);if(Math.Abs(actorX-scene.actors[0].X)<.001)throw new Exception("Idle robot did not move.");
+            var resident=scene.villagers[0];
+            double residentX=resident.Position.OffsetX;
+            scene.WalkVillage(3);
+            if(scene.villagers.Count!=4||Math.Abs(resident.Position.OffsetX-residentX)<1)
+                throw new Exception("Village residents did not walk along the street.");
+            for(int second=0;second<=45;second++){
+                scene.WalkVillage(second);
+                foreach(var walker in scene.villagers){
+                    double x=walker.Position.OffsetX,z=walker.Position.OffsetZ;
+                    bool onHorizontalStreet=Math.Abs(x)<=9.201&&(Math.Abs(z-2.8)<.001||Math.Abs(z-9.6)<.001);
+                    bool onVerticalStreet=z>=2.799&&z<=9.601&&Math.Abs(Math.Abs(x)-9.2)<.001;
+                    if(!onHorizontalStreet&&!onVerticalStreet)throw new Exception("A resident left the street.");
+                }
+            }
             scene.UpdateAgentStates(new Dictionary<string,string>{{"work","running"},{"dock","failed"}});
             for(int i=0;i<200;i++)scene.AnimateActors(3+i/30.0,1/30.0);
             var worker=scene.actors.Find(a=>a.Station=="work");if(Math.Abs(worker.X-worker.WorkX)>.02||Math.Abs(worker.Z-worker.WorkZ)>.02||worker.LeftArm.Angle>-40||worker.PacketScales[0].ScaleX!=1)throw new Exception("Running robot did not arrive, type, and send activity packets.");
@@ -303,7 +435,7 @@ namespace AgenticStudio {
             scene.UpdateRoleStates(new Dictionary<string,string>{{"blog-writing-agent","running"},{"affiliate-agent","pending"}});
             if(scene.actors.Count(a=>a.State=="running")!=1||scene.actors.Find(a=>a.Agent=="content-agent").VisibilityScale.ScaleX!=0||scene.actors.Find(a=>a.Agent=="affiliate-agent").State!="pending")throw new Exception("Role-specific motion or optional robot visibility failed.");
             scene.ToggleMotion();double angle=scene.crystalRotation.Angle;scene.Animate(null,EventArgs.Empty);if(scene.crystalRotation.Angle!=angle||scene.MotionEnabled)throw new Exception("Motion pause failed.");scene.ToggleMotion();if(!scene.MotionEnabled)throw new Exception("Motion resume failed.");
-            return "PASS: 18 distinct role robots, per-role state/visibility, camera orbit/pan, projected station labels, zoom limits/reset, idle robot motion, running walk-to-desk/typing, blocked indicators, queue-bound work packets, completion transitions, and motion pause/resume. No job files were changed.";
+            return "PASS: four residents walking the village streets, 18 distinct role characters, per-role state and visibility, camera orbit and pan, station labels, zoom limits and reset, workflow animation, completion transitions, and motion pause and resume. No job files were changed.";
         }
         void PositionLabels() {
             double w=ActualWidth,h=ActualHeight;if(w<1||h<1)return;

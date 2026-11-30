@@ -11,18 +11,24 @@ namespace AgenticStudio {
         readonly List<LinkRow> links=new List<LinkRow>();
         readonly StackPanel linkCards=new StackPanel(),blogFields=new StackPanel();
         readonly CheckBox blogs=new CheckBox();
-        readonly TextBox topics,count,path;
+        readonly TextBox keyword,topics,count,path;
         readonly Func<string,Action,Button> button;
         readonly Button add;
         static Brush B(string color){return new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));}
-        public PublishingEditor(Dictionary<string,object> input,Func<string,Action,Button> makeButton){
+        public PublishingEditor(Dictionary<string,object> input,Func<string,Action,Button> makeButton,bool blogFirst=false){
             button=makeButton;Margin=new Thickness(0,22,0,0);
             Label(this,"AFFILIATE LINKS (OPTIONAL)",true);Label(this,"Add a link and button text. Leave placement on auto for the agent to choose the right spot.",false);Children.Add(linkCards);
             add=button("Add affiliate link",delegate{AddLink(null);});Children.Add(add);
             if(input.ContainsKey("affiliate_links")&&input["affiliate_links"] is IEnumerable){foreach(object item in (IEnumerable)input["affiliate_links"]){var link=item as Dictionary<string,object>;if(link!=null)AddLink(link);}}
             if(links.Count==0&&!String.IsNullOrWhiteSpace(Data.Get(input,"affiliate_url")))AddLink(new Dictionary<string,object>{{"url",Data.Get(input,"affiliate_url")},{"label",Data.Get(input,"affiliate_label")},{"placement",Data.Get(input,"affiliate_placement")}});
 
-            Label(this,"BLOG POSTS (OPTIONAL)",true);blogs.Content="Create blog posts for this task";blogs.Foreground=B("#e4e7de");blogs.Margin=new Thickness(0,8,0,12);blogs.IsChecked=input.ContainsKey("blog_enabled")&&Convert.ToBoolean(input["blog_enabled"]);System.Windows.Automation.AutomationProperties.SetName(blogs,"Create blog posts");Children.Add(blogs);Children.Add(blogFields);
+            var blogPanel=new StackPanel();
+            if(blogFirst)Children.Insert(0,blogPanel);else Children.Add(blogPanel);
+            Label(blogPanel,"BLOG POSTS",true);blogs.Content="Create blog posts for this task";blogs.Foreground=B("#e4e7de");blogs.Margin=new Thickness(0,8,0,12);blogs.IsChecked=input.ContainsKey("blog_enabled")&&Convert.ToBoolean(input["blog_enabled"]);System.Windows.Automation.AutomationProperties.SetName(blogs,"Create blog posts");blogPanel.Children.Add(blogs);blogPanel.Children.Add(blogFields);
+            Label(blogFields,"Main keyword for every post (optional)",false);
+            keyword=Input(Data.Get(input,"blog_keyword"),"Main blog keyword",false);keyword.MaxLength=120;
+            blogFields.Children.Add(keyword);
+            Label(blogFields,"For example, enter Bonanza to keep every post about Bonanza.",false);
             Label(blogFields,"Topics or titles: one per line. Leave empty for the agent to research topics.",false);topics=Input(Data.Get(input,"blog_topics"),"Blog topics",true);blogFields.Children.Add(topics);
             Label(blogFields,"Number of posts (1–20). Topic lines must not exceed this count.",false);count=Input(Data.Get(input,"blog_post_count")==""?"3":Data.Get(input,"blog_post_count"),"Blog post count",false);blogFields.Children.Add(count);
             Label(blogFields,"Where should posts appear? (default: /blog/)",false);path=Input(Data.Get(input,"blog_path")==""?"/blog/":Data.Get(input,"blog_path"),"Blog path",false);blogFields.Children.Add(path);
@@ -45,7 +51,7 @@ namespace AgenticStudio {
             string destination=path.Text.Trim();if(enabled&&(!destination.StartsWith("/")||destination.StartsWith("//")||destination.Contains("..")||destination.IndexOfAny(new[]{'?', '#', '\\', ':'})>=0))throw new Exception("Use a local blog path such as /blog/, without query strings or parent paths.");
             string topicText=topics.Text.Trim();if(enabled&&topicText.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Length>number)throw new Exception("Increase the post count to cover all topic lines, or remove extra topics.");
             var first=result.Count==0?new Dictionary<string,object>{{"url",""},{"label",""},{"placement","auto"}}:result[0];
-            return new Dictionary<string,object>{{"affiliate_links",result},{"affiliate_url",first["url"]},{"affiliate_label",first["label"]},{"affiliate_placement",first["placement"]},{"blog_enabled",enabled},{"blog_topics",topicText},{"blog_post_count",number},{"blog_path",destination==""?"/blog/":destination}};
+            return new Dictionary<string,object>{{"affiliate_links",result},{"affiliate_url",first["url"]},{"affiliate_label",first["label"]},{"affiliate_placement",first["placement"]},{"blog_enabled",enabled},{"blog_keyword",keyword.Text.Trim()},{"blog_topics",topicText},{"blog_post_count",number},{"blog_path",destination==""?"/blog/":destination}};
         }
         public static string SelfCheck(){
             Func<string,Action,Button> factory=(label,action)=>new Button{Content=label};
@@ -54,10 +60,10 @@ namespace AgenticStudio {
             var saved=editor.Collect();var list=(List<Dictionary<string,object>>)saved["affiliate_links"];
             if(list.Count!=1||Data.Get(list[0],"url")!=url)throw new Exception("Legacy URL migration changed tracking parameters.");
             editor.AddLink(new Dictionary<string,object>{{"url","https://example.org/second"},{"label","Second"},{"placement","auto"}});
-            editor.blogs.IsChecked=true;editor.count.Text="2";editor.topics.Text="First topic\r\nSecond topic";
+            editor.blogs.IsChecked=true;editor.count.Text="2";editor.keyword.Text="Bonanza";editor.topics.Text="First topic\r\nSecond topic";
             var serialized=new JavaScriptSerializerForPublishing().RoundTrip(editor.Collect());
             var restored=new PublishingEditor(serialized,factory);var roundTrip=restored.Collect();
-            if(((List<Dictionary<string,object>>)roundTrip["affiliate_links"]).Count!=2||!Convert.ToBoolean(roundTrip["blog_enabled"])||Convert.ToInt32(roundTrip["blog_post_count"])!=2||Data.Get(roundTrip,"blog_topics")!="First topic\r\nSecond topic")throw new Exception("Publishing settings did not survive a JSON round trip.");
+            if(((List<Dictionary<string,object>>)roundTrip["affiliate_links"]).Count!=2||!Convert.ToBoolean(roundTrip["blog_enabled"])||Convert.ToInt32(roundTrip["blog_post_count"])!=2||Data.Get(roundTrip,"blog_topics")!="First topic\r\nSecond topic"||Data.Get(roundTrip,"blog_keyword")!="Bonanza")throw new Exception("Publishing settings did not survive a JSON round trip.");
             editor.links[0].Url.Text="javascript:alert(1)";bool rejected=false;try{editor.Collect();}catch{rejected=true;}if(!rejected)throw new Exception("Unsafe URL accepted.");editor.links[0].Url.Text=url;
             editor.count.Text="1";rejected=false;try{editor.Collect();}catch{rejected=true;}if(!rejected)throw new Exception("Excess topic lines silently dropped.");editor.count.Text="2";
             editor.path.Text="/../";rejected=false;try{editor.Collect();}catch{rejected=true;}if(!rejected)throw new Exception("Parent blog path accepted.");editor.path.Text="/blog/";

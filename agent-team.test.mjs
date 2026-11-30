@@ -8,14 +8,14 @@ import {team,teamTasks} from './lib/agent-team.mjs';
 import {saveUserContent} from './lib/user-content.mjs';
 
 test('each specialist has one role and instructions; task scope selects only needed agents',()=>{
- assert.equal(team.agents.length,18);
- assert.equal(new Set(team.agents.map(a=>a.agent)).size,18);
- assert.equal(new Set(team.agents.map(a=>a.id)).size,18);
+ assert.equal(team.agents.length,19);
+ assert.equal(new Set(team.agents.map(a=>a.agent)).size,19);
+ assert.equal(new Set(team.agents.map(a=>a.id)).size,19);
  for(const agent of team.agents)assert.ok(fs.readFileSync(agent.instruction_file,'utf8').includes(agent.agent));
  assert.equal(teamTasks({workflow_team:'classic'}).length,11);
- assert.equal(teamTasks({workflow_team:'specialist'}).length,14);
+ assert.equal(teamTasks({workflow_team:'specialist'}).length,15);
  const tasks=teamTasks({workflow_team:'specialist',blog_enabled:true,affiliate_links:[{url:'https://example.org/'}],content_mode:'provided',content_blocks:[{id:'copy'}]});
- assert.equal(tasks.length,18);
+ assert.equal(tasks.length,19);
  assert.ok(tasks.findIndex(t=>t.agent==='template-selection-agent')<tasks.findIndex(t=>t.agent==='setup-agent'));
  assert.ok(tasks.findIndex(t=>t.agent==='blog-writing-agent')<tasks.findIndex(t=>t.agent==='development-agent'));
 });
@@ -27,7 +27,7 @@ test('specialist handoffs, evidence requirements, nonnumeric order, and safe leg
  try{
   fs.writeFileSync(briefFile,JSON.stringify({project_name:'Specialist fixture',request:'A neutral guide',workflow_team:'classic'}));cli('init',['--brief',briefFile]);
   cli('claim',['--agent','queue-agent']);cli('fail',['--agent','queue-agent','--reason','Intake clarification']);cli('upgrade-team');
-  assert.equal(state().tasks.length,14);assert.equal(state().tasks[0].failure,'Intake clarification');cli('retry');
+  assert.equal(state().tasks.length,15);assert.equal(state().tasks[0].failure,'Intake clarification');cli('retry');
   const prompt=cli('agent-prompt',['--agent','queue-agent']);assert.match(prompt,/agents\/instructions\/queue-agent.md/);assert.match(prompt,/Pass to: planning-agent/);
   cli('agent-prompt',['--agent','development-agent'],1);cli('claim',['--agent','planning-agent'],1);
   function finish(task,outputs=['artifacts/evidence.md']){fs.writeFileSync(path.join(job,task.artifact),JSON.stringify({stage_id:task.id,agent:task.agent,summary:'Fixture output',handoff:'Next assigned role',decisions:[],assumptions:[],sources:[],outputs,checks:[{name:'Fixture evidence',passed:true,evidence:'artifacts/evidence.md'}],limitations:[]}));}

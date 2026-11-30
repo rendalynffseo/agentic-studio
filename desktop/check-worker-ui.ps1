@@ -10,7 +10,7 @@ do {
     if (-not $window) { Start-Sleep -Milliseconds 200 }
 } until ($window -or (Get-Date) -gt $deadline)
 if (-not $window) { throw 'The app window did not become available.' }
-$ai = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'AI'))
+$ai = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'AI worker'))
 if (-not $ai) { throw 'AI worker button is missing.' }
 $ai.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $panel = $null

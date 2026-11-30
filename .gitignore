@@ -12,6 +12,7 @@ desktop/content-*.json
 desktop/content-ui-test-result.txt
 desktop/publishing-test-result.txt
 desktop/worker-settings.json
+desktop/homepage-draft-settings.json
 desktop/worker-runtime.lock
 desktop/worker-control.json
 desktop/worker-smoke-brief.json
@@ -26,6 +27,7 @@ sites/
 .env.*
 !.env.example
 node_modules/
+dist/
 *.log
 *.tmp
 scripts/apply-template-policy.mjs
@@ -33,3 +35,8 @@ scripts/authorize-task-deployment.mjs
 scripts/record-deployed-task.mjs
 scripts/record-template-development.mjs
 scripts/record-template-stage.mjs
+# Test outputs and the publisher Google client (added at release time from a secret)
+desktop/site-editor-test-result.txt
+desktop/vercel-window-test-result.txt
+desktop/scene-test-result.txt
+config/google-oauth.json

@@ -1,6 +1,6 @@
 # Supply your own website copy
 
-In Agentic Studio, choose **Content writer** for an existing task, or the **Content writer** option in **New task**. Add separate text blocks, such as a headline, introduction, about paragraph, or FAQ answer.
+In Agentic Studio, choose **Use my own text** for an existing task, or the **Content writer** option in **New task**. Add separate text blocks, such as a headline, introduction, about paragraph, or FAQ answer.
 
 Three modes:
 

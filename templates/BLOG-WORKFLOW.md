@@ -2,9 +2,15 @@
 
 The desktop task form has a Blog agent section. Enable **Create blog posts**, enter topics or titles (one per line), choose 1–20 posts, and set a section path such as `/blog/`. Empty topics authorize the agent to propose topics from the approved brief and current research. The requested count includes supplied topic lines; do not silently drop topics.
 
-**Add blog task** in the inspector creates a separate draft task using the selected site's context. Confirm the existing site URL and local project path. This preserves the original queue and does not edit or publish the site on its own. For an existing project, inspect its code and existing posts before editing. Reuse its design, avoid duplicate topics, and preserve existing pages. New websites still use the selected source template. If only a hosted URL is provided and no editable source is available, report the missing source instead of pretending to update it.
+**Write new blog posts** (under Add content) creates a separate draft task using the selected site's context. Confirm the existing site URL and local project path. This preserves the original queue and does not edit or publish the site on its own. For an existing project, inspect its code and existing posts before editing. Reuse its design, avoid duplicate topics, and preserve existing pages. New websites still use the selected source template. If only a hosted URL is provided and no editable source is available, report the missing source instead of pretending to update it.
 
 ## Role handoffs
+
+When the brief has a `blog_keyword`, every post must focus on the named topic or entity. Use the phrase naturally in each post's planned title and `primary_query`, and in the built H1 and article copy. Choose a distinct question for each post. Use the supplied topic lines where they fit the keyword. Flag conflicting instructions for clarification. A target keyword does not verify a bonus, eligibility, licensing, or any other claim.
+
+For focused jobs, name the fields `title` and `primary_query` in `artifacts/blog-plan.json`. By QA, each post record must also have an `output_file` pointing to its own built HTML file relative to the job. QA checks the rendered content and the queue checks the keyword in the saved HTML heading and paragraph copy.
+
+When adding the blog to the global menu, update the shared header or all page copies of that header. QA must inspect the rendered primary navigation on the homepage, every existing page that uses that menu, the blog index, and each post. Verify that each menu contains one link to the blog index and that the destination loads. Record the pages checked in `artifacts/blog-verification.md`.
 
 1. Intake/planning: read `blog_enabled`, `blog_topics`, `blog_post_count`, `blog_path`, `existing_site`, `project_path`, and `affiliate_links`. Confirm an achievable scope and source location. Save `artifacts/blog-plan.json` with a `posts` array containing one record per requested post: title/topic, unique slug, primary intent/query, audience, purpose, and proposed internal links. With empty topics, research before finalizing the plan.
 2. Research: inspect current search intent and relevant sources. Save observed queries, dates, source links, and factual claim notes. Do not invent search volume, difficulty, rankings, author credentials, or statistics.

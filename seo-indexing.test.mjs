@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import crypto from 'node:crypto';
+import {auditSite, buildSitemap, scanSite, parseRobots, robotsAllows, liveCheck, submitIndexNow, ensureIndexNowKey,
+  resolveProperty, saveServiceAccount, loadServiceAccount, googleKeyPath, siteIndexNowKey, searchStatus} from './lib/seo-indexing.mjs';
+
+test('Sign in with Google stores only this user\'s refresh token and refreshes access tokens', async () => {
+  const {googleSignIn, googleAuth, loadGoogleAccount} = await import('./lib/seo-indexing.mjs');
+  const env = {AGENTIC_USER_SETTINGS_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'seo-oauth-')), AGENTIC_GOOGLE_CLIENT_ID: 'client-1', AGENTIC_GOOGLE_CLIENT_SECRET: 's'};
+  const idToken = 'x.' + Buffer.from(JSON.stringify({email: 'owner@example.com'})).toString('base64url') + '.y';
+  const scope = 'openid email https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/siteverification';
+  const fetchImpl = async (url, init) => {
+    const body = new URLSearchParams(init.body);
+    if (body.get('grant_type') === 'authorization_code') { assert.equal(body.get('code'), 'abc'); assert.ok(body.get('code_verifier')); return {ok: true, json: async () => ({refresh_token: 'r1', access_token: 'a1', id_token: idToken, scope})}; }
+    assert.equal(body.get('refresh_token'), 'r1');
+    return {ok: true, json: async () => ({access_token: 'a2'})};
+  };
+  const openBrowser = url => { const u = new URL(url); assert.equal(u.searchParams.get('code_challenge_method'), 'S256'); fetch(`${u.searchParams.get('redirect_uri')}/?code=abc&state=${u.searchParams.get('state')}`).catch(() => {}); };
+  const {email} = await googleSignIn({client: {client_id: 'client-1', client_secret: 's'}, openBrowser, env, fetchImpl, timeoutMs: 5000});
+  assert.equal(email, 'owner@example.com');
+  assert.equal(loadGoogleAccount(env).refresh_token, 'r1');
+  const auth = await googleAuth({root: '.', scope: 'x', env, fetchImpl});
+  assert.deepEqual([auth.kind, auth.email, auth.token], ['google_account', 'owner@example.com', 'a2']);
+});
+
+test('each user gets one stable IndexNow key per site that survives rebuilds', () => {
+  const env = {AGENTIC_USER_SETTINGS_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'seo-key-'))};
+  const key = siteIndexNowKey('https://example.com', env);
+  assert.match(key, /^[a-f0-9]{32}$/);
+  assert.equal(siteIndexNowKey('https://www.example.com', env), key);
+  assert.notEqual(siteIndexNowKey('https://other.example', env), key);
+  assert.notEqual(siteIndexNowKey('https://example.com', {AGENTIC_USER_SETTINGS_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'seo-key2-'))}), key);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-out-'));
+  assert.equal(ensureIndexNowKey(dir, key).created, true);
+  assert.equal(ensureIndexNowKey(dir, key).created, false);
+  assert.equal(fs.readFileSync(path.join(dir, key + '.txt'), 'utf8'), key);
+});
+
+test('search status explains each item in plain language with a fix', async () => {
+  const html = page('/', 'Home');
+  const routes = {
+    [`${origin}/robots.txt`]: {body: `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml`},
+    [`${origin}/sitemap.xml`]: {body: `<urlset><url><loc>${origin}/</loc></url></urlset>`},
+    [`${origin}/`]: {body: html},
+  };
+  const fetchImpl = async url => { const hit = routes[url] ?? {status: 404, body: ''}; return {status: hit.status ?? 200, url, headers: new Headers(), text: async () => hit.body}; };
+  const status = await searchStatus({origin, key: 'abcd1234', google: {connected: false}, fetchImpl});
+  const byId = Object.fromEntries(status.items.map(i => [i.id, i]));
+  assert.equal(byId.crawlable.state, 'ok');
+  assert.equal(byId.sitemap.state, 'ok');
+  assert.equal(byId.indexnow.state, 'warn');
+  assert.match(byId.indexnow.fix, /Save IndexNow file/);
+  assert.match(byId.google.fix, /Sign in with Google/);
+  routes[`${origin}/abcd1234.txt`] = {body: 'abcd1234'};
+  const ready = await searchStatus({origin, key: 'abcd1234', google: {connected: true, email: 'bot@x', property: 'sc-domain:example.com'}, fetchImpl});
+  assert.equal(ready.ready, true);
+});
+
+test('Search Console property is detected per site; each user stores their own key outside the workspace', () => {
+  const sites = [{property: 'https://blog.example.com/', permission: 'siteOwner'}, {property: 'sc-domain:example.com', permission: 'siteOwner'}, {property: 'sc-domain:other.org', permission: 'siteUnverifiedUser'}];
+  assert.equal(resolveProperty('https://www.example.com', sites).property, 'sc-domain:example.com');
+  assert.equal(resolveProperty('https://blog.example.com', [sites[0]]).property, 'https://blog.example.com/');
+  assert.equal(resolveProperty('https://other.org', sites), null);
+  assert.equal(resolveProperty('https://notexample.com', sites), null);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-user-')), env = {AGENTIC_USER_SETTINGS_DIR: home};
+  const {privateKey} = crypto.generateKeyPairSync('rsa', {modulusLength: 2048});
+  const keyFile = path.join(home, 'download.json');
+  fs.writeFileSync(keyFile, JSON.stringify({type: 'service_account', client_email: 'bot@p.iam.gserviceaccount.com', private_key: privateKey.export({type: 'pkcs8', format: 'pem'})}));
+  assert.equal(loadServiceAccount(env), null);
+  saveServiceAccount(keyFile, env);
+  assert.equal(loadServiceAccount(env).client_email, 'bot@p.iam.gserviceaccount.com');
+  assert.ok(googleKeyPath(env).startsWith(home));
+  fs.writeFileSync(keyFile, '{"type":"authorized_user"}');
+  assert.throws(() => saveServiceAccount(keyFile, env), /service-account/);
+});
+
+test('runtime indexing step does nothing without a production domain', () => {
+  const job = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-rt-'));
+  fs.writeFileSync(path.join(job, 'brief.json'), JSON.stringify({deployment_authorized: true}));
+  const result = spawnSync(process.execPath, ['lib/seo-agent.mjs', 'runtime-index', '--job', job], {encoding: 'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(job, 'artifacts/indexing-runtime.json'), 'utf8')).status, 'no_origin');
+});
+import {validate} from './workflow.mjs';
+
+const origin = 'https://example.com';
+const words = Array.from({length: 320}, (_, i) => 'word' + i).join(' ');
+const page = (route, title, links = [], extra = '') => `<!doctype html><html lang="en"><head><title>${title}</title><meta name="description" content="About ${title}"><link rel="canonical" href="${origin}${route}">${extra}</head><body><nav>${links.map(l => `<a href="${l}">x</a>`).join('')}</nav><main><h1>${title}</h1><p>${words}</p></main></body></html>`;
+function site(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-site-'));
+  for (const [file, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, file)), {recursive: true}); fs.writeFileSync(path.join(dir, file), body); }
+  return dir;
+}
+const good = () => ({
+  'index.html': page('/', 'Home', ['/blog/', '/blog/first-post/']),
+  'blog/index.html': page('/blog/', 'Blog', ['/', '/blog/first-post/']),
+  'blog/first-post/index.html': page('/blog/first-post/', 'First post', ['/blog/'], '<script type="application/ld+json">{"@type":"BlogPosting"}</script>'),
+  '404.html': '<html><head><meta name="robots" content="noindex"></head><body>Not found</body></html>',
+  'robots.txt': `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`,
+});
+
+test('a well-linked build with a generated sitemap passes the production audit', () => {
+  const dir = site(good());
+  fs.writeFileSync(path.join(dir, 'sitemap.xml'), buildSitemap(scanSite(dir), origin));
+  const result = auditSite({dir, origin});
+  assert.equal(result.passed, true, JSON.stringify(result.errors));
+  assert.equal(result.counts.indexable, 3);
+  const xml = fs.readFileSync(path.join(dir, 'sitemap.xml'), 'utf8');
+  assert.match(xml, /<lastmod>\d{4}-\d\d-\d\d<\/lastmod>/);
+  assert.ok(!xml.includes('404'));
+});
+
+test('orphans, broken links, sitemap gaps, bad canonicals and invalid JSON-LD are blocking errors', () => {
+  const files = good();
+  files['blog/orphan/index.html'] = page('/blog/orphan/', 'Orphan', ['/missing/']);
+  files['bad/index.html'] = page('/bad/', 'Bad', [], '<script type="application/ld+json">{oops</script>').replace(`${origin}/bad/`, 'https://other.example/bad/');
+  files['index.html'] = page('/', 'Home', ['/blog/', '/blog/first-post/', '/bad/']);
+  files['sitemap.xml'] = `<urlset><url><loc>${origin}/</loc></url><url><loc>${origin}/gone/</loc></url></urlset>`;
+  const codes = auditSite({dir: site(files), origin}).errors.map(e => e.code);
+  for (const code of ['orphan_page', 'broken_link', 'sitemap_unbuilt', 'sitemap_omits_page', 'canonical_off_origin', 'jsonld_invalid']) assert.ok(codes.includes(code), `${code} in ${codes}`);
+});
+
+test('robots rules use longest match; preview mode requires blocking', () => {
+  const robots = parseRobots('User-agent: *\nDisallow: /private\nAllow: /private/ok\n\nUser-agent: Googlebot\nDisallow: /\n');
+  assert.equal(robotsAllows(robots, '/private/x', 'bingbot'), false);
+  assert.equal(robotsAllows(robots, '/private/ok/y', 'bingbot'), true);
+  assert.equal(robotsAllows(robots, '/', 'Googlebot'), false);
+  const dir = site(good());
+  assert.equal(auditSite({dir, origin, mode: 'preview'}).passed, false);
+  fs.writeFileSync(path.join(dir, 'robots.txt'), 'User-agent: *\nDisallow: /\n');
+  assert.equal(auditSite({dir, origin, mode: 'preview'}).passed, true);
+});
+
+function mockFetch(routes) {
+  const calls = [];
+  const fn = async (url, init = {}) => {
+    calls.push({url, init});
+    const hit = routes[url] ?? {status: 404, body: 'nf'};
+    const status = hit.status ?? 200;
+    return {status, url, ok: status < 300, headers: new Headers(hit.headers || {}), text: async () => hit.body ?? '', json: async () => JSON.parse(hit.body || '{}')};
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('live check flags sign-in walls and noindex; IndexNow submits only after the key is live', async () => {
+  const files = good();
+  const fetchImpl = mockFetch({
+    [`${origin}/robots.txt`]: {body: files['robots.txt']},
+    [`${origin}/sitemap.xml`]: {body: `<urlset><url><loc>${origin}/</loc></url><url><loc>${origin}/blog/</loc></url><url><loc>${origin}/private/</loc></url></urlset>`},
+    [`${origin}/`]: {body: files['index.html']},
+    [`${origin}/blog/`]: {body: files['blog/index.html'], headers: {'x-robots-tag': 'noindex'}},
+    [`${origin}/private/`]: {status: 401, body: '<title>Sign in required</title>'},
+    [`${origin}/abcd1234.txt`]: {body: 'abcd1234'},
+    'https://api.indexnow.org/indexnow': {status: 202},
+  });
+  const live = await liveCheck({origin, fetchImpl});
+  assert.equal(live.passed, false);
+  assert.deepEqual(live.results.filter(r => r.ok).map(r => r.url), [`${origin}/`]);
+  assert.ok(live.results.find(r => r.url.endsWith('/private/')).problems.some(p => /sign-in/.test(p)));
+  const sent = await submitIndexNow({origin, key: 'abcd1234', urls: [`${origin}/`], fetchImpl});
+  assert.equal(sent.submitted, true);
+  assert.deepEqual(JSON.parse(fetchImpl.calls.at(-1).init.body).urlList, [`${origin}/`]);
+  assert.equal((await submitIndexNow({origin, key: 'zzzz9999', urls: [`${origin}/`], fetchImpl})).submitted, false);
+  const dir = site({});
+  const {key} = ensureIndexNowKey(dir);
+  assert.equal(ensureIndexNowKey(dir).key, key);
+});
+
+test('the queue rejects technical SEO without a passing audit and fake indexing submissions', () => {
+  const job = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-job-'));
+  fs.mkdirSync(path.join(job, 'artifacts'));
+  fs.writeFileSync(path.join(job, 'brief.json'), JSON.stringify({workflow_team: 'specialist'}));
+  fs.writeFileSync(path.join(job, 'artifacts/evidence.md'), 'checked');
+  const handoff = (task, extra = {}) => fs.writeFileSync(path.join(job, task.artifact), JSON.stringify({stage_id: task.id, agent: task.agent, summary: 's', handoff: 'h', decisions: [], assumptions: [], sources: [], outputs: task.required_outputs, checks: [{name: 'c', passed: true, evidence: 'artifacts/evidence.md'}], limitations: [], ...extra}));
+  const write = (file, value) => fs.writeFileSync(path.join(job, 'artifacts', file), JSON.stringify(value));
+
+  const seoTask = {id: '08', agent: 'technical-seo-agent', artifact: 'artifacts/08.json', required_outputs: ['artifacts/seo-audit.json']};
+  const audit = extra => write('seo-audit.json', {tool: 'seo-agent', generated_at: 'now', mode: 'production', passed: true, errors: [], ...extra});
+  handoff(seoTask);
+  audit({passed: false, errors: [{}]});
+  assert.throws(() => validate(job, seoTask), /blocking errors/);
+  audit({mode: 'preview'});
+  assert.throws(() => validate(job, seoTask), /indexing_blocker/);
+  handoff(seoTask, {indexing_blocker: 'Signup destination not supplied'});
+  validate(job, seoTask);
+
+  const idxTask = {id: '19', agent: 'indexing-agent', artifact: 'artifacts/19.json', required_outputs: ['artifacts/indexing-report.json']};
+  handoff(idxTask);
+  write('live.json', {tool: 'seo-agent', results: []});
+  write('sub.json', {tool: 'seo-agent', dry_run: true, submissions: [{submitted: false}]});
+  write('indexing-report.json', {status: 'submitted', notes: 'n', live_check_evidence: 'artifacts/live.json', submission_evidence: 'artifacts/sub.json'});
+  assert.throws(() => validate(job, idxTask), /non-dry-run/);
+  write('indexing-report.json', {status: 'ready_pending_deployment', notes: 'Not deployed; deployment_authorized is false'});
+  validate(job, idxTask);
+});
+
+test('sitemap dates are added from page dates without changing the sitemap otherwise', async () => {
+  const {addSitemapLastmod} = await import('./lib/seo-indexing.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-lastmod-'));
+  fs.mkdirSync(path.join(dir, 'blog', 'post'), {recursive: true});
+  fs.writeFileSync(path.join(dir, 'index.html'), '<html><body><h1>Home</h1></body></html>');
+  fs.writeFileSync(path.join(dir, 'blog', 'post', 'index.html'), '<script type="application/ld+json">{"dateModified":"2026-01-05"}</script><h1>Post</h1>');
+  fs.utimesSync(path.join(dir, 'index.html'), new Date('2026-02-01'), new Date('2026-02-01'));
+  fs.utimesSync(path.join(dir, 'blog', 'post', 'index.html'), new Date('2025-12-01'), new Date('2025-12-01'));
+  fs.writeFileSync(path.join(dir, 'sitemap.xml'), '<?xml version="1.0"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://example.com/</loc></url>\n  <url><loc>https://example.com/blog/post/</loc><lastmod>2025-01-01</lastmod></url>\n  <url><loc>https://example.com/missing/</loc></url>\n</urlset>\n');
+  const result = addSitemapLastmod(dir);
+  const xml = fs.readFileSync(path.join(dir, 'sitemap.xml'), 'utf8');
+  assert.equal(result.updated, 2);
+  assert.match(xml, /<loc>https:\/\/example.com\/<\/loc><lastmod>2026-02-01<\/lastmod>/);
+  assert.match(xml, /<loc>https:\/\/example.com\/blog\/post\/<\/loc><lastmod>2026-01-05<\/lastmod>/);
+  assert.match(xml, /<loc>https:\/\/example.com\/missing\/<\/loc><\/url>/);
+  assert.equal(addSitemapLastmod(dir).updated, 0, 'running again changes nothing');
+});
+
+test('Google progress reports an unread sitemap, old sitemaps and pages not yet on Google', async () => {
+  const {googleProgress} = await import('./lib/seo-indexing.mjs');
+  const fetchImpl = async (url, options = {}) => {
+    const json = body => ({ok: true, status: 200, json: async () => body});
+    if (url.includes('/sitemaps')) return json({sitemap: [
+      {path: 'https://example.com/sitemap.xml', lastSubmitted: '2026-11-30T15:00:00Z', isPending: true, errors: '0'},
+      {path: 'https://example.com/post-sitemap.xml', lastSubmitted: '2025-02-21T01:00:00Z', lastDownloaded: '2025-02-21T01:00:00Z', errors: '0'}]});
+    if (url.endsWith('post-sitemap.xml')) return {ok: false, status: 404};
+    if (url.includes('urlInspection')) {
+      const inspected = JSON.parse(options.body).inspectionUrl;
+      return json({inspectionResult: {indexStatusResult: inspected === 'https://example.com/' ? {verdict: 'PASS', coverageState: 'Submitted and indexed'} : {verdict: 'NEUTRAL', coverageState: 'URL is unknown to Google'}}});
+    }
+    throw new Error('unexpected ' + url);
+  };
+  const items = await googleProgress({origin: 'https://example.com', property: 'https://example.com/', token: 't', urls: ['https://example.com/', 'https://example.com/blog/new/'], fetchImpl});
+  const byId = Object.fromEntries(items.map(i => [i.id, i]));
+  assert.equal(byId.google_sitemap.state, 'wait');
+  assert.match(byId.google_sitemap.detail, /has not read it yet/);
+  assert.equal(byId.google_old_sitemaps.state, 'warn');
+  assert.match(byId.google_old_sitemaps.detail, /post-sitemap\.xml/);
+  assert.equal(byId.google_index.state, 'wait');
+  assert.match(byId.google_index.detail, /1 of 2 pages are on Google\. Not yet: \/blog\/new\/ \(Google has not found it yet\)\./);
+  assert.match(byId.google_index.fix, /Request indexing/);
+});

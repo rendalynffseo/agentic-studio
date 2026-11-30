@@ -6,8 +6,33 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import crypto from 'node:crypto';
+import {validate} from './workflow.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+test('focused blog plans and built articles must use the requested keyword', () => {
+  const job = fs.mkdtempSync(path.join(os.tmpdir(), 'blog-focus-'));
+  const write = (file, value) => fs.writeFileSync(path.join(job, file), typeof value === 'string' ? value : JSON.stringify(value));
+  fs.mkdirSync(path.join(job, 'artifacts'));
+  write('brief.json', {workflow_team: 'specialist', blog_enabled: true, blog_keyword: 'Bonanza', blog_post_count: 1});
+  const task = {id: '13', agent: 'blog-planning-agent', artifact: 'artifacts/handoff.json'};
+  function handoff() {
+    write(task.artifact, {stage_id: task.id, agent: task.agent, summary: 'Blog', handoff: 'Review',
+      decisions: [], assumptions: [], sources: [], limitations: [], outputs: ['artifacts/blog-plan.json'],
+      checks: [{name: 'Topic', passed: true, evidence: 'artifacts/blog-plan.json'}]});
+  }
+  const post = {title: 'Bonanza withdrawals', primary_query: 'Bonanza payout steps', output_file: 'post.html'};
+  handoff();
+  write('artifacts/blog-plan.json', {posts: [{...post, title: 'Generic withdrawals'}]});
+  assert.throws(() => validate(job, task), /must use "Bonanza"/);
+  write('artifacts/blog-plan.json', {posts: [post]});
+  assert.doesNotThrow(() => validate(job, task));
+  Object.assign(task, {id: '09', agent: 'qa-agent'});
+  handoff();
+  write('post.html', '<main><h1>Bonanza withdrawals</h1><p>Generic advice</p></main>');
+  assert.throws(() => validate(job, task), /article copy/);
+  write('post.html', '<main><h1>Bonanza withdrawals</h1><p>Check the terms on Bonanza.</p></main>');
+  assert.doesNotThrow(() => validate(job, task));
+});
 test('sequential handoffs, evidence gates, retry, reopen, and full completion', () => {
   const job = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'seo-workflow-')), 'job');
   function cli(command, options = [], ok = true) {
@@ -17,7 +42,7 @@ test('sequential handoffs, evidence gates, retry, reopen, and full completion', 
   }
   const state = () => JSON.parse(fs.readFileSync(path.join(job, 'state.json'), 'utf8'));
   const classicBrief=path.join(path.dirname(job),'classic-brief.json');
-  fs.writeFileSync(classicBrief,JSON.stringify({...JSON.parse(fs.readFileSync(path.join(root,'templates/brief.json'),'utf8')),workflow_team:'classic'}));
+  fs.writeFileSync(classicBrief,JSON.stringify({...JSON.parse(fs.readFileSync(path.join(root,'templates/brief.json'),'utf8')),workflow_team:'classic',homepage_word_target:undefined,writing_voice:undefined}));
   cli('init', ['--brief', classicBrief]);
   cli('init', ['--brief', path.join(root, 'templates/brief.json')], false);
   cli('claim', ['--agent', 'planning-agent'], false);
@@ -49,6 +74,27 @@ test('sequential handoffs, evidence gates, retry, reopen, and full completion', 
       fs.writeFileSync(path.join(job, task.artifact), JSON.stringify({...artifact, design: {...artifact.design, stylesheet_sha256: crypto.createHash('sha256').update(fabricated).digest('hex')}}));
       cli('complete', ['--agent', task.agent], false);
       fs.writeFileSync(path.join(job, 'artifacts/template-source.txt'), source);
+    }
+    if (task.agent === 'qa-agent') {
+      fs.writeFileSync(path.join(job, task.artifact), JSON.stringify(artifact));
+      cli('complete', ['--agent', task.agent], false);
+      const homepageReport = 'artifacts/homepage-qa.json';
+      artifact.outputs.push(homepageReport);
+      fs.writeFileSync(path.join(job, task.artifact), JSON.stringify(artifact));
+      const homepage = {
+        word_count: 2600,
+        image: {source: '/featured.webp', alt: 'View of the fixture shop', evidence: report},
+        cta: {label: 'Contact the shop', destination: '/contact/', event: 'homepage_primary_cta_click', evidence: report},
+        flow: {desktop_evidence: report, mobile_evidence: report},
+      };
+      const saveHomepage = value => fs.writeFileSync(path.join(job, homepageReport), JSON.stringify(value));
+      saveHomepage({...homepage, word_count: 5001});
+      cli('complete', ['--agent', task.agent], false);
+      saveHomepage({...homepage, word_count: 1999});
+      cli('complete', ['--agent', task.agent], false);
+      saveHomepage({...homepage, cta: {...homepage.cta, destination: ''}});
+      cli('complete', ['--agent', task.agent], false);
+      saveHomepage(homepage);
     }
     fs.writeFileSync(path.join(job, task.artifact), JSON.stringify({...artifact, checks: [{name: 'Failed check', passed: false, evidence: report}]}));
     cli('complete', ['--agent', task.agent], false);

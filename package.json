@@ -2,6 +2,13 @@
   "name": "agentic-workflow-dashboard",
   "private": true,
   "type": "module",
-  "scripts": {"start": "node dashboard-server.mjs", "test": "node --test workflow.test.mjs dashboard.test.mjs template-selection.test.mjs user-content.test.mjs agent-team.test.mjs desktop-worker.test.mjs", "templates": "node scripts/template-agent.mjs list"},
-  "engines": {"node": ">=18"}
+  "scripts": {
+    "start": "node dashboard-server.mjs",
+    "test": "node --test workflow.test.mjs dashboard.test.mjs template-selection.test.mjs user-content.test.mjs agent-team.test.mjs desktop-worker.test.mjs seo-indexing.test.mjs voice-check.test.mjs",
+    "templates": "node scripts/template-agent.mjs list",
+    "seo": "node lib/seo-agent.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
 }

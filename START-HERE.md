@@ -2,11 +2,15 @@
 
 ## Windows desktop app
 
-Double-click **Agentic Studio.exe** or **Start-Agentic.cmd** in this workspace. The native desktop app shows a 3D agent operations room, live queue stages, task briefs, activity, and deliverables. It works without a browser or local HTTP server. See [desktop instructions](desktop/README.md).
+Double-click **Agentic Studio.exe** or **Start-Agentic.cmd** in this workspace. Open **Setup** to check Node.js, then open the **AI worker** to check your Codex connection or sign in. **Overview** shows your selected task, its next action, and live workflow stages. Choose **Guild village** to see live station status and zoom into the 2D village. See [desktop instructions](desktop/README.md).
+
+## Get your websites into search results
+
+Websites and blog posts are checked and submitted to search engines automatically after an authorized production deploy. Bing and other IndexNow engines need no setup. For Google, sign in once: go to **Setup → Search engine indexing → Sign in with Google**. New sites are added to your Search Console automatically when you publish. See [templates/INDEXING.md](templates/INDEXING.md). Submission requests indexing. Search engines decide whether a page is indexed and where it ranks.
 
 ## Run agents from the desktop
 
-Create or select a task, open **Start / continue task**, confirm the engine is signed in, and click **Start / continue**. VS Code can remain closed. The native AI worker provides live output, pause, stop, sign-in and engine selection. See [worker instructions](desktop/WORKER.md).
+Create or select a task, open the **AI worker**, confirm the engine is signed in, and click **Start or continue**. The worker provides live output, pause and stop controls, sign-in, and engine selection. See [worker instructions](desktop/WORKER.md).
 
 ## Optional browser dashboard
 

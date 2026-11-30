@@ -14,13 +14,13 @@ Install Node.js 18 or newer and run `npm test`; no npm install is needed. On Win
 
 Existing queued tasks can use **Use specialist team** before work starts. Active/completed queues retain their assignments. CLI users select `workflow_team: "specialist"` in the brief, or retain `"classic"` for the original 11-role sequence. Task IDs are stable; the saved task array defines execution order and the desktop displays consecutive agent numbers.
 
-After creating a task, the **AI worker** panel opens. Check that it says **Signed in**, then click **Start / continue**. Watch the live log and room progress while the desktop runs each agent. **Pause after current agent** waits for a clean handoff; **Stop worker** interrupts and preserves partial files. The **AI** rail button opens engine settings even without a task. See [desktop worker instructions](desktop/WORKER.md).
+After creating a task, the **AI worker** panel opens. Check that it says **Signed in**, then click **Start or continue**. Watch the live log and room progress while the desktop runs each agent. **Pause after this step** waits for a clean handoff; **Stop now** interrupts and preserves partial files. The **AI** rail button opens engine settings even without a task. See [desktop worker instructions](desktop/WORKER.md).
 
 **Affiliate links:** enter the destination, button text, and placement in New task or Edit brief. Use `auto` for the agent to select relevant CTA locations. See [affiliate placement instructions](templates/AFFILIATE-LINKS.md).
 
 **Blog agent:** enable **Create blog posts**, supply topics or let the agent research them, choose the post count and blog path. **Add blog task** starts a separate draft for the selected site's existing source. You can add multiple affiliate destinations with **Add affiliate link**, including placements in specific articles. See [blog workflow](templates/BLOG-WORKFLOW.md).
 
-**Bring your own copy:** the desktop **Content writer** editor supports exact user content, automatic page/section placement, and hybrid copy with agent-written gap sections. The queue verifies placement evidence and rescans built HTML for missing or changed wording. See [user-content instructions](templates/USER-CONTENT.md).
+**Bring your own copy:** the desktop **Use my own text** editor supports exact user content, automatic page/section placement, and hybrid copy with agent-written gap sections. The queue verifies placement evidence and rescans built HTML for missing or changed wording. See [user-content instructions](templates/USER-CONTENT.md).
 
 **All 13 template sources are installed.** New tasks now choose a design automatically from the brief and save the reason plus ranked alternatives. Planning can refine the choice; an explicit template ID takes priority. See [template library instructions](templates/TEMPLATE-LIBRARY.md) or run `npm run templates` to verify the complete local library.
 
