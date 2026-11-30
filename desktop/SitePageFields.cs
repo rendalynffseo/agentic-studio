@@ -26,6 +26,7 @@ namespace AgenticStudio {
         internal bool MainContent;
         internal int Start, Length, ElementStart;
         internal int LinkStart=-1;
+        internal bool Responsive; // img with srcset or inside <picture>: replacing src must drop the old size list
         internal char Quote;
 
         static readonly Regex Tokens = new Regex(
@@ -82,9 +83,12 @@ namespace AgenticStudio {
                     AddAttribute(fields,token,"href",section??"Links",section=="Menu"?"Menu destination":
                         section=="Header banner"?"Banner link destination":"Link destination");
                 if (tag=="img" && inBody) {
-                    if (!parents.Any(element=>element.Tag=="picture") && FindAttribute(token,"srcset")==null)
-                        AddAttribute(fields,token,"src",section??"Images",section=="Header banner"?"Banner image":"Image address",
-                            parents.Any(element=>element.Tag=="main"));
+                    AddAttribute(fields,token,"src",section??"Images",section=="Header banner"?"Banner image":"Image address",
+                        parents.Any(element=>element.Tag=="main"));
+                    if (parents.Any(element=>element.Tag=="picture") || FindAttribute(token,"srcset")!=null) {
+                        var added=fields.LastOrDefault();
+                        if (added!=null && added.Attribute=="src" && added.ElementStart==token.Index) added.Responsive=true;
+                    }
                     AddAttribute(fields,token,"alt",section??"Images",section=="Header banner"?"Banner image description":"Image description");
                 }
                 if (tag=="meta" && parents.Any(element=>element.Tag=="head")) {
@@ -162,11 +166,35 @@ namespace AgenticStudio {
 
         internal static string Apply(string html,IEnumerable<KeyValuePair<SitePageField,string>> changes) {
             var output=new StringBuilder(html);
+            var replacedImages=new List<string>();
             foreach (var change in changes.Where(pair=>pair.Key.Value!=pair.Value).OrderByDescending(pair=>pair.Key.Start)) {
                 output.Remove(change.Key.Start,change.Key.Length);
-                output.Insert(change.Key.Start,change.Key.Encode(change.Value));
+                string encoded=change.Key.Encode(change.Value);
+                output.Insert(change.Key.Start,encoded);
+                if (change.Key.Attribute=="src" && change.Key.Responsive) replacedImages.Add(encoded.Trim('"'));
             }
-            return output.ToString();
+            string result=output.ToString();
+            foreach (string src in replacedImages) result=DropOldImageSizes(result,src);
+            return result;
+        }
+
+        // After an image is replaced, remove its srcset/sizes and any <source> in its <picture>,
+        // otherwise browsers keep showing the old image files.
+        internal static string DropOldImageSizes(string html,string encodedSrc) {
+            foreach (Match img in Regex.Matches(html,@"<img\b[^>]*>",RegexOptions.IgnoreCase).Cast<Match>().Reverse()) {
+                if (!Regex.IsMatch(img.Value,@"\ssrc\s*=\s*(?:""|')?"+Regex.Escape(encodedSrc)+@"(?:""|'|\s|>)",RegexOptions.IgnoreCase)) continue;
+                string tag=Regex.Replace(img.Value,@"\s(?:srcset|sizes)\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)","",RegexOptions.IgnoreCase);
+                html=html.Remove(img.Index,img.Length).Insert(img.Index,tag);
+                int open=html.LastIndexOf("<picture",img.Index,StringComparison.OrdinalIgnoreCase);
+                int closeBefore=html.LastIndexOf("</picture",img.Index,StringComparison.OrdinalIgnoreCase);
+                if (open>=0 && open>closeBefore) {
+                    string between=html.Substring(open,img.Index-open);
+                    string cleaned=Regex.Replace(between,@"<source\b[^>]*>\s*","",RegexOptions.IgnoreCase);
+                    html=html.Remove(open,between.Length).Insert(open,cleaned);
+                }
+                break; // each replacement uses a new, unique file name
+            }
+            return html;
         }
 
         sealed class Region {
@@ -870,7 +898,8 @@ namespace AgenticStudio {
             var destination=fields.Single(field=>field.Attribute=="href");
             var changed=Apply(html,new Dictionary<SitePageField,string>{{heading,"New < heading"},{destination,"/new?q=one&x=two"}});
             if (!changed.Contains("<h1>New &lt; heading <em>world</em></h1>") ||
-                !changed.Contains("href=\"/new?q=one&amp;x=two\"") || fields.Count(field=>field.Attribute=="src")!=1 ||
+                !changed.Contains("href=\"/new?q=one&amp;x=two\"") || fields.Count(field=>field.Attribute=="src")!=2 ||
+                fields.Where(field=>field.Attribute=="src").Select(field=>field.Responsive).SequenceEqual(new[]{false,true})==false ||
                 fields.Any(field=>field.Value.Contains("Do not expose"))) throw new Exception("Friendly website editing did not preserve markup.");
             const string regions="<head><title>Example</title><meta name='description' content='Search copy'></head>"+
                 "<body><header><a href='/'>Brand</a><nav><ul><li><a href='/'>Home</a></li></ul></nav></header>"+

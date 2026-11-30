@@ -646,6 +646,7 @@ namespace AgenticStudio {
             if(canEdit&&!(status=="Complete"&&liveUrl!=null))add(siteGroup,Button("Edit website",OpenSiteEditor));
             if(status!="Complete")add(siteGroup,Button("Publish website",ShowDeployer));
             else if(liveUrl!=null)add(siteGroup,Button("Publish changes",ShowDeployer));
+            if(canEdit)add(siteGroup,Button("Change design",ShowDesignChooser));
             add(siteGroup,Button("Google & search engines",delegate {
                 new SearchWindow(JobDirectory,WebsiteDomain(brief),Data.Get(brief,"project_path"),Button,Panel,Ink,Muted,ShowSetup){Owner=this}.ShowDialog();
             }));
@@ -695,6 +696,90 @@ namespace AgenticStudio {
                 var e=T(Data.Get(evt,"action").Replace('_',' ').ToUpperInvariant()+"  ·  STAGE "+Data.Get(evt,"stage"),10,Ink);e.Margin=new Thickness(0,15,0,5);details.Children.Add(e);string reason=Data.Get(evt,"reason");if(reason!="")details.Children.Add(T(reason,10,Muted));DateTime at;if(DateTime.TryParse(Data.Get(evt,"at"),out at)){var date=T(at.ToLocalTime().ToString("MMM d · HH:mm:ss"),9,B("#67776f"));date.Margin=new Thickness(0,5,0,0);details.Children.Add(date);}
             }
         }
+        // ---- Change design: instant colors & fonts, or a new template rebuilt by the AI team ----
+        void ShowDesignChooser() {
+            if(!CanEditSite) throw new Exception("Finish building the website first. Then you can change its colors, fonts or design.");
+            var window=new Window{Title="Change design",Owner=this,Width=580,SizeToContent=SizeToContent.Height,Background=Panel,Foreground=Ink,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            var panel=new StackPanel{Margin=new Thickness(26)};window.Content=panel;
+            panel.Children.Add(T("Change the design",23,Ink));
+            var intro=T("Choose how big a change you want. Nothing goes live until you publish.",12,Muted);intro.Margin=new Thickness(0,6,0,14);panel.Children.Add(intro);
+            var quick=new StackPanel();
+            quick.Children.Add(T("Colors & fonts",17,Ink));
+            var quickText=T("Instant. Pick a ready-made theme (black & gold, royal purple, light & clean …) or your own colors, and a font. Applies to every page; reset any time.",12,Muted);quickText.Margin=new Thickness(0,6,0,10);quick.Children.Add(quickText);
+            quick.Children.Add(Primary("Change colors & fonts",delegate {
+                window.Close();
+                string folder=PrepareWebsite();
+                if(folder==null)return;
+                new ThemeWindow(folder,WebsiteDomain(brief)!=""?WebsiteDomain(brief):ProjectName(state),Button,Panel,Ink,Muted,Gold){Owner=this}.ShowDialog();
+            }));
+            panel.Children.Add(Card(quick,Line));
+            var full=new StackPanel();
+            full.Children.Add(T("New design template",17,Ink));
+            var fullText=T("The AI team rebuilds the look with another of the 13 templates. Your pages, web addresses, text, images, links and blog posts stay the same. It takes a while, and you review the changes before publishing.",12,Muted);fullText.Margin=new Thickness(0,6,0,10);full.Children.Add(fullText);
+            var choose=Button("Choose a template",delegate { window.Close(); ShowTemplatePicker(); });choose.HorizontalAlignment=HorizontalAlignment.Left;full.Children.Add(choose);
+            panel.Children.Add(Card(full,Line));
+            var close=Button("Close",delegate{window.Close();});close.IsCancel=true;close.HorizontalAlignment=HorizontalAlignment.Right;panel.Children.Add(close);
+            window.ShowDialog();
+        }
+
+        void ShowTemplatePicker() {
+            var catalog=Data.Read(Path.Combine(Data.Root,"config","template-catalog.json"));
+            string catalogUrl=Data.Get(catalog,"catalog_url").TrimEnd('/');
+            var templates=Data.Rows(catalog,"templates");
+            string current=Data.Get(brief,"design_selected_template_id");if(current==""||current=="auto")current=Data.Get(brief,"design_template_id");
+            var window=new Window{Title="Choose a design template",Owner=this,Width=640,Height=680,MaxHeight=SystemParameters.WorkArea.Height-35,Background=Panel,Foreground=Ink,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            var layout=new DockPanel{Margin=new Thickness(24)};window.Content=layout;
+            var top=new StackPanel();DockPanel.SetDock(top,Dock.Top);layout.Children.Add(top);
+            top.Children.Add(T("Choose a design template",23,Ink));
+            var hint=T("Open a demo to see a template, then choose Use this design. Your content stays; only the look changes.",12,Muted);hint.Margin=new Thickness(0,6,0,12);top.Children.Add(hint);
+            var list=new StackPanel();
+            layout.Children.Add(new ScrollViewer{Content=list,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+            foreach(var template in templates) {
+                string id=Data.Get(template,"id"),name=Data.Get(template,"name"),style=Data.Get(template,"style");
+                var row=new StackPanel();
+                var title=T(name+(id==current?"   ✔ current design":""),15,id==current?Gold:Ink);title.FontWeight=FontWeights.SemiBold;row.Children.Add(title);
+                var description=T(style,12,Muted);description.Margin=new Thickness(0,3,0,8);row.Children.Add(description);
+                var buttons=new WrapPanel();
+                var demo=Button("See demo ↗",delegate{Process.Start(new ProcessStartInfo(catalogUrl+"/demos/"+id+"/"){UseShellExecute=true});});demo.Margin=new Thickness(0,0,6,0);buttons.Children.Add(demo);
+                if(id!=current) {
+                    string chosenId=id,chosenName=name;
+                    buttons.Children.Add(Button("Use this design",delegate { if(CreateRedesignTask(chosenId,chosenName))window.Close(); }));
+                }
+                row.Children.Add(buttons);
+                var card=Card(row,id==current?Gold:Line);card.Margin=new Thickness(0,0,0,10);list.Children.Add(card);
+            }
+            window.ShowDialog();
+        }
+
+        bool CreateRedesignTask(string templateId,string templateName) {
+            if(tasks.Any(t=>Data.Get(t,"status")=="running"))throw new Exception("Wait for the AI to finish its current step, then try again.");
+            if(Popup.Show(this,"Create a task that rebuilds the look of "+(WebsiteDomain(brief)!=""?WebsiteDomain(brief):ProjectName(state))+" with the \""+templateName+"\" template?\n\nYour pages, text, images, links and blog posts stay. Nothing is published until you review it and choose Publish.",
+                "New design",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return false;
+            var input=new Dictionary<string,object>(brief);
+            input["project_name"]=Data.Get(brief,"project_name")+" - New design";
+            input["request"]="Redesign the existing website with the "+templateName+" design template ("+templateId+"). Keep every page, web address, heading, text, image, link, blog post, affiliate link, structured data and SEO setting exactly as it is. Change only the visual design: layout, styles, colors, fonts and components. Keep the site accessible, responsive and indexable.";
+            input["additional_instructions"]=(Data.Get(brief,"additional_instructions")+"\nDesign-only task: do not write, rewrite, add or remove content or pages.").Trim();
+            input["homepage_scope"]="preserve";
+            input["blog_enabled"]=false;
+            input["design_template_id"]=templateId;
+            input["design_template_name"]=templateName;
+            input.Remove("design_selected_template_id");
+            input["deployment_authorized"]=false;
+            input["workflow_team"]="specialist";
+            string domain=WebsiteDomain(input);
+            string website=domain!=""?WebsiteCopy.Folder(Data.Root,domain):EditableSite;
+            if(!File.Exists(Path.Combine(website,"index.html"))){string prepared=PrepareWebsite();if(prepared==null)return false;website=prepared;}
+            input["website_folder"]=website.Substring(Data.Root.Length+1).Replace('\\','/');
+            string id="site-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,4);
+            string temp=Path.Combine(Data.Root,"desktop","brief-"+Guid.NewGuid().ToString("N")+".json");
+            Data.Save(temp,input);
+            try{Data.Queue("init","--brief",temp,"--job",Path.Combine(Data.Root,"jobs",id));}finally{File.Delete(temp);}
+            WebsiteCopy.SaveBaseline(Path.Combine(Data.Root,"jobs",id),website);
+            job=id;fingerprint="";Refresh(true);
+            Popup.Show(this,"New design task created.\n\nOpen the AI worker and select Start or continue. When it finishes, Agentic shows you exactly which files changed before anything is published.","New design",MessageBoxButton.OK,MessageBoxImage.Information);
+            return true;
+        }
+
         void DeleteSelectedTask() {
             if(state==null||String.IsNullOrEmpty(job))return;
             string directory=JobDirectory;
@@ -1069,6 +1154,8 @@ namespace AgenticStudio {
                 }catch(Exception error){errorText.Text=error.Message;}
             });submit.Background=Gold;submit.Foreground=B("#202723");buttons.Children.Add(submit);var cancel=Button("Cancel",delegate{window.Close();});cancel.Margin=new Thickness(10,0,0,0);buttons.Children.Add(cancel);wrap.Children.Add(buttons);window.ShowDialog();
         }
+        // Hidden check: render the Colors & fonts window for a folder to a PNG, then exit.
+        public void ThemeSnapshot(string folder,string file){var w=new ThemeWindow(folder,"example.com",Button,Panel,Ink,Muted,Gold){Owner=this};var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};timer.Tick+=delegate{timer.Stop();var bitmap=new RenderTargetBitmap((int)w.ActualWidth,(int)w.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render((Visual)w.Content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(file))encoder.Save(stream);Application.Current.Shutdown();};w.Loaded+=delegate{timer.Start();};w.Show();}
         // Hidden check: render the website editor for a folder to a PNG, then exit.
         public void EditorSnapshot(string folder,string file){var editor=new SiteEditor(folder,"example.com",Button){Owner=this};var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};timer.Tick+=delegate{timer.Stop();var bitmap=new RenderTargetBitmap((int)editor.ActualWidth,(int)editor.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render((Visual)editor.Content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(file))encoder.Save(stream);Application.Current.Shutdown();};editor.Loaded+=delegate{timer.Start();};editor.Show();}
         public void Snapshot(string file){var bitmap=new RenderTargetBitmap((int)ActualWidth,(int)ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render((Visual)Content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(file))encoder.Save(stream);}
@@ -1079,12 +1166,14 @@ namespace AgenticStudio {
                 RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
                 if(args.Length>0&&args[0]=="--vercel-window-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","vercel-window-test-result.txt"),VercelDeployWindow.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--site-editor-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","site-editor-test-result.txt"),SiteEditor.SelfCheck());return;}
+                if(args.Length>0&&args[0]=="--theme-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","theme-test-result.txt"),SiteTheme.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--publishing-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","publishing-test-result.txt"),PublishingEditor.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--scene-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","scene-test-result.txt"),GuildMap.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--self-test"){
                     var state=Data.Read(Path.Combine(Data.Root,"jobs","first-site","state.json"));var tasks=Data.Rows(state,"tasks");if(tasks.Count!=11)throw new Exception("Expected 11 stages");if(tasks.Select(t=>Data.TaskGroup(t)).Distinct().Count()!=6)throw new Exception("Expected six stations");Data.Queue("status","--job",Path.Combine(Data.Root,"jobs","first-site"));File.WriteAllText(Path.Combine(Data.Root,"desktop","self-test-result.txt"),"PASS: native JSON loading, 11 stages, six station groups, and Node queue interoperability.");return;
                 }
                 var app=new Application();using(var theme=File.OpenRead(Path.Combine(Data.Root,"desktop","Theme.xaml")))app.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(theme));app.DispatcherUnhandledException+=delegate(object sender,DispatcherUnhandledExceptionEventArgs e){File.WriteAllText(Path.Combine(Data.Root,"desktop","error.log"),e.Exception.ToString());Popup.Show(e.Exception.Message,"Agentic Studio");e.Handled=true;};var window=new Studio();
+                if(args.Length==3&&args[0]=="--theme-snapshot"){window.Loaded+=delegate{window.ThemeSnapshot(args[1],args[2]);};}
                 if(args.Length==3&&args[0]=="--editor-snapshot"){window.Loaded+=delegate{window.EditorSnapshot(args[1],args[2]);};}
                 if(args.Length==2&&args[0]=="--snapshot"){var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};timer.Tick+=delegate{timer.Stop();window.Snapshot(args[1]);};window.Loaded+=delegate{timer.Start();};}
                 app.Run(window);

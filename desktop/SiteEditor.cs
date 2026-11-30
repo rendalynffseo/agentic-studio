@@ -320,6 +320,16 @@ namespace AgenticStudio
                 !fixedHome.Contains("Real copy.")||File.ReadAllText(Path.Combine(preview,"robots.txt"))!="User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n")
                 throw new Exception("Making a preview build production-ready failed: "+fixedHome);
             CheckProduction(preview,"/blog/");
+            // Images with srcset or <picture> can be replaced; the old sizes are removed so the new file shows.
+            string hero="<html><body><main><h1>T</h1><img src=\"/assets/a-960.webp\" srcset=\"/assets/a-480.webp 480w, /assets/a-960.webp 960w\" sizes=\"50vw\" width=\"960\" alt=\"Old\">"+
+                "<picture><source srcset=\"/assets/b.avif\" type=\"image/avif\"><img src=\"/assets/b.jpg\" alt=\"B\"></picture></main></body></html>";
+            var heroFields=SitePageField.Read(hero).Where(f=>f.Attribute=="src").ToList();
+            if(heroFields.Count!=2||!heroFields.All(f=>f.Responsive))throw new Exception("Responsive images are not editable.");
+            string swapped=SitePageField.Apply(hero,new[]{new KeyValuePair<SitePageField,string>(heroFields[0],"/manual-assets/new-1.png"),
+                new KeyValuePair<SitePageField,string>(heroFields[1],"/manual-assets/new-2.png")});
+            if(swapped.Contains("srcset")||swapped.Contains("sizes=")||swapped.Contains("<source")||!swapped.Contains("<img src=\"/manual-assets/new-1.png\" width=\"960\" alt=\"Old\">")||
+                !swapped.Contains("<picture><img src=\"/manual-assets/new-2.png\" alt=\"B\"></picture>"))
+                throw new Exception("Replacing a responsive image kept the old image sizes: "+swapped);
         }
 
         // A blog article page: inside a blog/ or posts/ folder, not the blog list itself or tag/category/paging pages.
@@ -866,6 +876,18 @@ namespace AgenticStudio
                 var edit=makeButton(shared?"Edit banner":"Edit CTA",delegate { if(shared)ApplySharedBanner(header);else OpenCtaWidget(); });
                 edit.Margin=new Thickness(0,0,6,0);
                 tools.Children.Add(edit);
+            }
+            if(!shared&&field.Group!="CTA widget") {
+                var change=makeButton("Change image",delegate {
+                    string url=PickImage("image");
+                    if(url==null)return;
+                    var current=SitePageField.Read(EditedText()).FirstOrDefault(f=>f.Attribute=="src"&&f.ElementStart==field.ElementStart);
+                    if(current==null)throw new InvalidOperationException("This image changed. Select the page again, then try once more.");
+                    ApplySectionEdit(SitePageField.Apply(EditedText(),new[]{new KeyValuePair<SitePageField,string>(current,url)}),null);
+                    status.Text="Image changed. Check its description in Page settings > Images, then select Save changes.";
+                });
+                change.Margin=new Thickness(0,0,6,0);
+                tools.Children.Add(change);
             }
             tools.Children.Add(makeButton(shared?"Remove banner from all pages":"Remove image",delegate {
                 if(shared)RemoveSiteBanner(header);
