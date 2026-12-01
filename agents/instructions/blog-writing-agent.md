@@ -23,3 +23,5 @@ Required substantive output: `artifacts/blog-drafts.md`.
 Claim the next queued task using the exact assigned worker name. Save its JSON handoff at the task artifact path with the actual stage_id and agent from state.json; include outputs, checks and a precise next action. Complete only after checking real work. Fail with a precise blocker if necessary. Never claim a different role or start a second worker for an active task.
 
 If the brief has `website_folder`, start from a copy of that shared website (it holds the latest live pages and manual edits) and change only the files this task owns. See "One website per domain" in ORCHESTRATOR.md.
+
+Credit content to the brief's `authors` (visible byline + Person schema, templates/STRUCTURED-DATA.md). Never invent author credentials, prices, ratings or reviews.

@@ -268,3 +268,17 @@ test('blog feed, WebSub ping and homepage links to new posts', async () => {
   assert.equal(sent.url, 'https://pubsubhubbub.appspot.com/');
   assert.match(sent.body, /hub\.mode=publish&hub\.url=https%3A%2F%2Fexample\.com%2Ffeed\.xml/);
 });
+
+test('structured data checks catch incomplete products, unsigned reviews and risky ratings', async () => {
+  const {schemaProblems} = await import('./lib/seo-indexing.mjs');
+  const codes = items => schemaProblems(items, true).map(p => p.code).sort();
+  assert.deepEqual(codes([{'@type': 'Organization', name: 'Site'},
+    {'@type': 'Product', name: 'Pad', offers: {'@type': 'Offer', price: '1499', priceCurrency: 'PHP'},
+      review: {'@type': 'Review', author: {'@type': 'Person', name: 'Ana'}, reviewRating: {ratingValue: '4.5'}}},
+    {'@type': 'BlogPosting', headline: 'Post', author: {'@type': 'Person', name: 'Ana'}}]), []);
+  assert.deepEqual(codes([{'@type': 'Product', name: 'Bare'}, {'@type': 'BlogPosting', headline: 'H'},
+    {'@type': 'SoftwareApplication', name: 'App', aggregateRating: {ratingValue: 5}, review: {reviewRating: {}}}]),
+    ['aggregate_rating', 'article_without_author', 'no_site_schema', 'product_schema_incomplete', 'review_without_author', 'review_without_rating']);
+  assert.equal(schemaProblems([{'@type': 'Product', name: 'Bare'}]).find(p => p.code === 'product_schema_incomplete').error, true);
+  assert.ok(!schemaProblems([{'@type': 'Product', name: 'Bare', aggregateRating: {}}]).find(p => p.code === 'aggregate_rating').error, 'ratings are a warning, not an error');
+});

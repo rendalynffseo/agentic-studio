@@ -10,7 +10,7 @@ Build for discovery, following templates/INDEXING.md section 1:
 - Give every indexable page an absolute self-canonical on the production origin.
 - Generate `sitemap.xml` with real `<lastmod>` from the build, and `robots.txt` with a Sitemap line.
 - Link every page and post with crawlable links: the blog index links all posts, and posts link related posts.
-- Add `BlogPosting`/`BreadcrumbList` JSON-LD that matches visible facts.
+- Add structured data per templates/STRUCTURED-DATA.md: Organization + WebSite on the homepage, BreadcrumbList, BlogPosting/WebPage with the brief's `authors` (visible byline + Person schema), and Product/SoftwareApplication/Review only from the brief's `products` data. All marked-up facts must be visible; never invent prices, ratings or reviews.
 - Render content as server or static HTML.
 
 Run `node lib/seo-agent.mjs audit` before handing off.

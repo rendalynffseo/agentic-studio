@@ -115,7 +115,30 @@ namespace AgenticStudio {
                     parents.Add(new Element {Tag=tag,Section=section,Start=token.Index});
                 }
             }
+            // Buttons/links with no text are invisible in the editor; offer an empty text field so a label can be typed in.
+            int mainStart=html.IndexOf("<main",StringComparison.OrdinalIgnoreCase), mainEnd=html.LastIndexOf("</main",StringComparison.OrdinalIgnoreCase);
+            foreach (Match empty in Regex.Matches(html,@"(<a\b(?![^>]*\b(?:aria-label|title)\s*=)[^>]*>)(\s*)</a\s*>",RegexOptions.IgnoreCase)) {
+                int start=empty.Index+empty.Groups[1].Length;
+                int body=html.IndexOf("<body",StringComparison.OrdinalIgnoreCase);
+                if (body<0||empty.Index<body) continue;
+                var field=new SitePageField { Group="Page content", Label=EmptyButtonLabel, Value="", Start=start, Length=empty.Groups[2].Length,
+                    MainContent=mainStart>=0&&empty.Index>mainStart&&empty.Index<mainEnd, LinkStart=empty.Index };
+                int at=fields.FindIndex(f=>f.Start>start);
+                if (at<0) fields.Add(field); else fields.Insert(at,field);
+            }
             return fields;
+        }
+        internal const string EmptyButtonLabel="Empty button text";
+
+        // Image areas (<figure>) left empty, e.g. after an image was removed.
+        internal static List<int> EmptyFigures(string html) {
+            return Regex.Matches(html,@"<figure\b[^>]*>\s*</figure\s*>",RegexOptions.IgnoreCase).Cast<Match>().Select(m=>m.Index).ToList();
+        }
+        internal static string FillFigure(string html,int figureIndex,string src,string alt) {
+            var m=Regex.Match(html.Substring(figureIndex),@"^(<figure\b[^>]*>)\s*</figure\s*>",RegexOptions.IgnoreCase);
+            if (!m.Success) throw new InvalidOperationException("That image area changed. Select the page again and try once more.");
+            string img="<img src=\""+WebUtility.HtmlEncode(src)+"\" alt=\""+WebUtility.HtmlEncode(alt??"")+"\" style=\"display:block;width:100%;height:auto\">";
+            return html.Remove(figureIndex,m.Length).Insert(figureIndex,m.Groups[1].Value+img+"</figure>");
         }
 
         static Match FindAttribute(Match token,string name) {

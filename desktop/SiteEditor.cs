@@ -330,6 +330,18 @@ namespace AgenticStudio
             if(swapped.Contains("srcset")||swapped.Contains("sizes=")||swapped.Contains("<source")||!swapped.Contains("<img src=\"/manual-assets/new-1.png\" width=\"960\" alt=\"Old\">")||
                 !swapped.Contains("<picture><img src=\"/manual-assets/new-2.png\" alt=\"B\"></picture>"))
                 throw new Exception("Replacing a responsive image kept the old image sizes: "+swapped);
+            SchemaTools.SelfCheck();
+            // Empty buttons can be labelled, and empty image areas filled.
+            string blank="<html><body><main><h1>T</h1><div class=\"actions\"><a href=\"https://example.com/join\" class=\"btn\"></a><a href=\"/x\" aria-label=\"Icon\"></a></div><figure class=\"hero\">\n</figure></main></body></html>";
+            var emptyFields=SitePageField.Read(blank).Where(f=>f.Label==SitePageField.EmptyButtonLabel).ToList();
+            if(emptyFields.Count!=1||!emptyFields[0].MainContent)throw new Exception("Empty buttons were not offered for editing.");
+            string labelled=SitePageField.Apply(blank,new[]{new KeyValuePair<SitePageField,string>(emptyFields[0],"Sign up & play")});
+            if(!labelled.Contains("<a href=\"https://example.com/join\" class=\"btn\">Sign up &amp; play</a>"))throw new Exception("Labelling an empty button failed: "+labelled);
+            var figures=SitePageField.EmptyFigures(labelled);
+            if(figures.Count!=1)throw new Exception("Empty image area not found.");
+            string filled=SitePageField.FillFigure(labelled,figures[0],"/manual-assets/hero.png","Hero");
+            if(!filled.Contains("<figure class=\"hero\"><img src=\"/manual-assets/hero.png\" alt=\"Hero\"")||SitePageField.EmptyFigures(filled).Count!=0)
+                throw new Exception("Filling an empty image area failed: "+filled);
         }
 
         // A blog article page: inside a blog/ or posts/ folder, not the blog list itself or tag/category/paging pages.
@@ -835,6 +847,10 @@ namespace AgenticStudio
             document.Children.Clear();
             bool hasMain=pageFields.Any(field=>field.MainContent);
             int imageIndex=-1;
+            var issues=new List<Tuple<string,Action>>();   // Page check: what to fix, and how to get there
+            var linksShown=new HashSet<int>();
+            Action<FrameworkElement> goTo=target=>{ modes.SelectedIndex=0; Dispatcher.BeginInvoke(new Action(delegate { target.BringIntoView(); target.Focus(); }),System.Windows.Threading.DispatcherPriority.Background); };
+            Action<SitePageField> goToSetting=setting=>{ TextBox box; if(!fields.TryGetValue(setting,out box))return; modes.SelectedIndex=1; Dispatcher.BeginInvoke(new Action(delegate { string group=SettingsGroup(setting); if(group!=""&&sectionPanels.ContainsKey(group))SelectSection(group); box.BringIntoView(); box.Focus(); }),System.Windows.Threading.DispatcherPriority.Background); };
             foreach(var field in pageFields) {
                 if(field.Attribute=="src") {
                     imageIndex++;
@@ -854,13 +870,98 @@ namespace AgenticStudio
                 inline.SetBinding(TextBox.TextProperty,new System.Windows.Data.Binding("Text") {
                     Source=edit, Mode=System.Windows.Data.BindingMode.TwoWay,
                     UpdateSourceTrigger=System.Windows.Data.UpdateSourceTrigger.PropertyChanged });
-                inline.IsKeyboardFocusWithinChanged+=delegate { inline.BorderBrush=inline.IsKeyboardFocusWithin?Brushes.DarkKhaki:Brushes.Transparent; };
+                bool emptyButton=field.Label==SitePageField.EmptyButtonLabel;
+                inline.IsKeyboardFocusWithinChanged+=delegate { inline.BorderBrush=inline.IsKeyboardFocusWithin?Brushes.DarkKhaki:emptyButton?Brushes.OrangeRed:Brushes.Transparent; };
                 System.Windows.Automation.AutomationProperties.SetName(inline,"Edit "+field.Label.ToLowerInvariant());
+                if(emptyButton) {
+                    string target=Regex.Match(EditedText().Substring(Math.Max(0,field.LinkStart)),@"^<a\b[^>]*\bhref=[""']([^""']*)").Groups[1].Value;
+                    document.Children.Add(new TextBlock { Text="⚠ This button has no text, so it shows as an empty box"+(target==""?"":" (it links to "+target+")")+". Type its label below, for example \"Sign up now\":",
+                        Foreground=Brushes.OrangeRed, TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,6,0,2) });
+                    inline.BorderBrush=Brushes.OrangeRed; inline.Background=new SolidColorBrush(Color.FromRgb(255,248,225));
+                    inline.FontSize=16; inline.AcceptsReturn=false;
+                    issues.Add(Tuple.Create("A button has no text, so it shows as an empty box. Type its label.",(Action)delegate{goTo(inline);}));
+                }
                 document.Children.Add(inline);
+                if(!emptyButton&&Regex.IsMatch(field.Value,@"preview notice|preview-only|registration is unavailable|lorem ipsum|\bTODO\b",RegexOptions.IgnoreCase))
+                    issues.Add(Tuple.Create("Some text still talks about a preview or placeholder: \""+(field.Value.Length>70?field.Value.Substring(0,67)+"…":field.Value)+"\"",(Action)delegate{goTo(inline);}));
+                // Links and buttons: edit where they go right under their text.
+                if(field.LinkStart>=0&&linksShown.Add(field.LinkStart)) {
+                    var hrefField=pageFields.FirstOrDefault(f=>f.Attribute=="href"&&f.LinkStart==field.LinkStart);
+                    TextBox hrefEdit;
+                    if(hrefField!=null&&fields.TryGetValue(hrefField,out hrefEdit)) {
+                        var row=new DockPanel { Margin=new Thickness(18,-6,0,10) };
+                        var label=new TextBlock { Text="↳ goes to: ",Foreground=Brushes.Gray,FontSize=12,VerticalAlignment=VerticalAlignment.Center };
+                        DockPanel.SetDock(label,Dock.Left); row.Children.Add(label);
+                        var href=new TextBox { FontSize=12,Padding=new Thickness(4,1,4,1),Foreground=Brushes.DarkSlateBlue,Background=new SolidColorBrush(Color.FromRgb(246,246,250)),BorderBrush=Brushes.LightGray };
+                        href.SetBinding(TextBox.TextProperty,new System.Windows.Data.Binding("Text") { Source=hrefEdit, Mode=System.Windows.Data.BindingMode.TwoWay, UpdateSourceTrigger=System.Windows.Data.UpdateSourceTrigger.PropertyChanged });
+                        System.Windows.Automation.AutomationProperties.SetName(href,"Where this link goes");
+                        row.Children.Add(href);
+                        document.Children.Add(row);
+                        string problem=LinkProblem(hrefField.Value);
+                        if(problem!=null) {
+                            href.BorderBrush=Brushes.OrangeRed;
+                            issues.Add(Tuple.Create(problem+" (\""+(field.Value==""?"empty button":field.Value)+"\")",(Action)delegate{goTo(href);}));
+                        }
+                    }
+                }
             }
+            foreach(var alt in pageFields.Where(f=>f.Attribute=="alt"&&f.MainContent&&String.IsNullOrWhiteSpace(f.Value))) {
+                var capture=alt;
+                issues.Add(Tuple.Create("An image has no description. Add one for screen readers and Google.",(Action)delegate{goToSetting(capture);}));
+            }
+            var searchDescription=pageFields.FirstOrDefault(f=>f.Label=="Search description");
+            if(searchDescription!=null&&String.IsNullOrWhiteSpace(searchDescription.Value))
+                issues.Add(Tuple.Create("The page has no search description (the text Google shows under the title).",(Action)delegate{goToSetting(searchDescription);}));
+            foreach(int figure in SitePageField.EmptyFigures(EditedText())) {
+                int at=figure;
+                var card=new StackPanel { Margin=new Thickness(0,6,0,12) };
+                card.Children.Add(new TextBlock { Text="⚠ An image area on this page is empty, so visitors see a blank space.",Foreground=Brushes.OrangeRed,TextWrapping=TextWrapping.Wrap });
+                var fill=makeButton("Choose image for this area",delegate {
+                    string url=PickImage("image");
+                    if(url==null)return;
+                    var alt=AskForText(this,"Describe the image","Image description (for screen readers and Google)");
+                    ApplySectionEdit(SitePageField.FillFigure(EditedText(),at,url,alt==null?"":alt[0]),null);
+                    status.Text="Image added. Select Save changes to keep it.";
+                });
+                fill.HorizontalAlignment=HorizontalAlignment.Left; fill.Margin=new Thickness(0,4,0,0);
+                card.Children.Add(fill);
+                document.Children.Insert(0,card);
+                issues.Add(Tuple.Create("An image area is empty, so visitors see a blank space. Choose an image for it.",(Action)delegate{goTo(fill);}));
+            }
+            // Page check summary at the very top.
+            var check=new StackPanel { Margin=new Thickness(0,0,0,14) };
+            var checkBorder=new Border { Child=check, Padding=new Thickness(12,10,12,10), CornerRadius=new CornerRadius(6), BorderThickness=new Thickness(1),
+                BorderBrush=issues.Count==0?Brushes.MediumSeaGreen:Brushes.OrangeRed, Background=issues.Count==0?new SolidColorBrush(Color.FromRgb(236,248,240)):new SolidColorBrush(Color.FromRgb(255,244,236)) };
+            check.Children.Add(new TextBlock { Text=issues.Count==0?"✔ Page check: nothing to fix on this page.":"Page check: "+issues.Count+" thing"+(issues.Count==1?"":"s")+" to fix on this page",
+                FontWeight=FontWeights.SemiBold, Foreground=Brushes.DarkSlateGray, TextWrapping=TextWrapping.Wrap });
+            if(issues.Count==0) check.Children.Add(new TextBlock { Text="Click any text below to change it. Buttons and links show where they go underneath.",Foreground=Brushes.DarkSlateGray,FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0) });
+            foreach(var issue in issues.Take(12)) {
+                var row=new DockPanel { Margin=new Thickness(0,6,0,0) };
+                var show=makeButton("Show me",issue.Item2); show.Padding=new Thickness(9,4,9,4); show.Margin=new Thickness(8,0,0,0);
+                DockPanel.SetDock(show,Dock.Right); row.Children.Add(show);
+                row.Children.Add(new TextBlock { Text="• "+issue.Item1, Foreground=Brushes.DarkSlateGray, TextWrapping=TextWrapping.Wrap, VerticalAlignment=VerticalAlignment.Center });
+                check.Children.Add(row);
+            }
+            document.Children.Insert(0,checkBorder);
             if(document.Children.Count==0)document.Children.Add(new TextBlock {
                 Text="This page has no editable text. Use Page settings or Advanced for more options.",
                 TextWrapping=TextWrapping.Wrap, Foreground=Brushes.DarkSlateGray });
+        }
+
+        // Why a link would not work for visitors, or null when it looks fine.
+        string LinkProblem(string href) {
+            string value=(href??"").Trim();
+            if(value==""||value=="#")return "A button or link does not go anywhere yet";
+            if(Regex.IsMatch(value,@"^#signup-preview",RegexOptions.IgnoreCase))return "The Sign up button still goes to the preview placeholder";
+            if(value.StartsWith("#")||value.StartsWith("//")||Regex.IsMatch(value,@"^[a-z][a-z0-9+.-]*:",RegexOptions.IgnoreCase))return null;
+            if(!value.StartsWith("/"))return null;
+            string path=Uri.UnescapeDataString(value.Split('?','#')[0]).TrimStart('/').Replace('/',Path.DirectorySeparatorChar);
+            try {
+                string full=Path.GetFullPath(Path.Combine(root,path));
+                if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase))return null;
+                bool exists=File.Exists(full)||File.Exists(Path.Combine(full,"index.html"))||File.Exists(full.TrimEnd(Path.DirectorySeparatorChar)+".html")||(path==""&&File.Exists(Path.Combine(root,"index.html")));
+                return exists?null:"A link goes to a page that does not exist on your website: "+value;
+            } catch(ArgumentException) { return null; }
         }
 
         void ShowDocumentImage(SitePageField field,int imageIndex) {
@@ -924,13 +1025,16 @@ namespace AgenticStudio
         }
 
         static int SaveAcrossPages(string directory,string selected,string current,Func<string,string> update) {
+            return SaveAcrossPages(directory,selected,current,(relative,html)=>update(html));
+        }
+        static int SaveAcrossPages(string directory,string selected,string current,Func<string,string,string> update) {
             var changes=new List<BannerPage>();
             var applied=new Stack<BannerPage>();
             try {
                 foreach(string page in SiteFiles(directory).Where(IsPage).ToArray()) {
                     string saved=File.ReadAllText(page);
                     string html=String.Equals(page,selected,StringComparison.OrdinalIgnoreCase)?current:saved;
-                    string updated=update(html);
+                    string updated=update(page.Substring(directory.Length+1),html);
                     if(updated==saved)continue;
                     string temporary=Path.Combine(Path.GetDirectoryName(page),".banner-"+Guid.NewGuid().ToString("N"));
                     var change=new BannerPage {Path=page,Pending=temporary+".tmp",Backup=temporary+".bak"};
@@ -1383,6 +1487,162 @@ namespace AgenticStudio
             return dialog.ShowDialog()==true ? entries.Select(input=>input.Text).ToArray() : null;
         }
 
+        // ---- Authorship and products/reviews (SchemaTools) ----
+        string TaskDirectory { get { return keywordSettings==null?null:Path.GetDirectoryName(keywordSettings); } }
+
+        List<SchemaTools.Author> SiteAuthors() {
+            var list=new List<SchemaTools.Author>();
+            object value;
+            if(brief!=null&&brief.TryGetValue("authors",out value)&&value is System.Collections.IEnumerable&&!(value is string))
+                foreach(object row in (System.Collections.IEnumerable)value) {
+                    var d=row as Dictionary<string,object>;
+                    if(d!=null&&Data.Get(d,"name")!="")list.Add(new SchemaTools.Author{name=Data.Get(d,"name"),job_title=Data.Get(d,"job_title"),url=Data.Get(d,"url"),bio=Data.Get(d,"bio")});
+                }
+            return list;
+        }
+
+        void SaveSiteAuthor(SchemaTools.Author author) {
+            var list=SiteAuthors().Where(a=>!String.Equals(a.name,author.name,StringComparison.OrdinalIgnoreCase)).ToList();
+            list.Insert(0,author);
+            brief["authors"]=list.Select(a=>(object)new Dictionary<string,object>{{"name",a.name},{"job_title",a.job_title??""},{"url",a.url??""},{"bio",a.bio??""}}).ToList();
+            if(TaskDirectory!=null&&File.Exists(Path.Combine(TaskDirectory,"brief.json"))) {
+                var saved=Data.Read(Path.Combine(TaskDirectory,"brief.json"));
+                saved["authors"]=brief["authors"];
+                Data.Save(Path.Combine(TaskDirectory,"brief.json"),saved);
+            }
+        }
+
+        void OpenAuthorDialog(Window owner) {
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Author & byline",out panel);
+            dialog.Owner=owner;
+            panel.Children.Add(new TextBlock{Text="Show who wrote this content. Agentic adds a visible byline (\"By name, role\") and the author's details to the page's schema, which helps Google trust and credit the content.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)});
+            var authors=SiteAuthors();
+            var current=SchemaTools.PageAuthor(EditedText());
+            var pick=WidgetChoice(panel,"Author",0,authors.Select(a=>a.name).Concat(new[]{"+ New author"}).ToArray());
+            var name=WidgetText(panel,"Name *","");
+            var role=WidgetText(panel,"Role or expertise (e.g. Mobile games editor, 8 years reviewing apps)","");
+            var url=WidgetText(panel,"Profile link (an About page on this site, or a public profile)","");
+            var bio=WidgetText(panel,"Short bio (optional)","",true);
+            Action fill=delegate {
+                var a=pick.SelectedIndex>=0&&pick.SelectedIndex<authors.Count?authors[pick.SelectedIndex]:new SchemaTools.Author();
+                name.Text=a.name??"";role.Text=a.job_title??"";url.Text=a.url??"";bio.Text=a.bio??"";
+            };
+            pick.SelectionChanged+=delegate{fill();};
+            if(current!=null){int i=authors.FindIndex(a=>a.name==current.name);if(i<0){authors.Insert(0,current);pick.Items.Insert(0,new ComboBoxItem{Content=current.name});i=0;}pick.SelectedIndex=i;}
+            fill();
+            bool isPost=IsBlogPost(file.Substring(root.Length+1));
+            var scope=WidgetChoice(panel,"Apply to",0,"This page only","All blog posts","All pages and blog posts");
+            var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8)};
+            panel.Children.Add(feedback);
+            var actions=new WrapPanel();
+            actions.Children.Add(makeButton("Add author to "+(isPost?"post":"page"),delegate {
+                var author=new SchemaTools.Author{name=name.Text.Trim(),job_title=role.Text.Trim(),url=url.Text.Trim(),bio=bio.Text.Trim()};
+                if(author.name=="")throw new InvalidOperationException("Enter the author's name.");
+                if(author.url!=""&&!author.url.StartsWith("/")&&!Regex.IsMatch(author.url,@"^https?://",RegexOptions.IgnoreCase))
+                    throw new InvalidOperationException("Use a link that starts with https:// or a page on this site such as /about/.");
+                SaveSiteAuthor(author);
+                if(scope.SelectedIndex==0) {
+                    ApplySeoToolEdit(SchemaTools.ApplyAuthor(EditedText(),author,isPost,DateTime.Today));
+                    feedback.Text="Author added in the editor. Choose Save changes to keep it.";
+                    return;
+                }
+                bool postsOnly=scope.SelectedIndex==1;
+                int count=SaveAcrossPages(root,file,EditedText(),(relative,html)=>{
+                    bool post=IsBlogPost(relative);
+                    if(postsOnly&&!post)return html;
+                    if(!Regex.IsMatch(html,@"<h1\b",RegexOptions.IgnoreCase))return html;
+                    return SchemaTools.ApplyAuthor(html,author,post,DateTime.Today);
+                });
+                LoadFile(file.Substring(root.Length+1));
+                feedback.Text="Author added and saved on "+count+" "+(count==1?"page":"pages")+".";
+            }));
+            actions.Children.Add(makeButton("Close",dialog.Close));
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        void OpenProductsDialog(Window owner) {
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Products, apps & reviews",out panel);
+            dialog.Owner=owner;
+            dialog.Width=680;
+            panel.Children.Add(new TextBlock{Text="Add products you sell or apps you review. Agentic shows each one on the page as a card and adds Product or App schema, so Google can show price and rating snippets.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,6)});
+            panel.Children.Add(new TextBlock{Text="Only use real prices and your own honest review. Never copy ratings from elsewhere or invent reviews: Google can penalize fake review markup.",TextWrapping=TextWrapping.Wrap,Foreground=Brushes.Wheat,Margin=new Thickness(0,0,0,10)});
+            var items=SchemaTools.PageItems(EditedText());
+            var authors=SiteAuthors();
+            var current=SchemaTools.PageAuthor(EditedText());
+            if(current!=null&&!authors.Any(a=>a.name==current.name))authors.Insert(0,current);
+            var pick=WidgetChoice(panel,"Item",0,items.Select(i=>i.name).Concat(new[]{"+ New item"}).ToArray());
+            var kind=WidgetChoice(panel,"Type",0,"Product (something people can buy)","App (free or paid app)");
+            var name=WidgetText(panel,"Name *","");
+            var brand=WidgetText(panel,"Brand or maker","");
+            var description=WidgetText(panel,"Short description","",true);
+            var image=WidgetImage(dialog,panel,"","product");
+            var price=WidgetText(panel,"Price (numbers only; 0 = free)","");
+            string[] currencies={"PHP","USD","EUR","GBP","AUD","SGD","MYR","IDR","THB","VND","INR"};
+            var currency=WidgetChoice(panel,"Currency",0,currencies);
+            var availability=WidgetChoice(panel,"Availability (products)",0,"In stock","Out of stock","Pre-order");
+            var os=WidgetText(panel,"Works on (apps, e.g. Android, iOS)","");
+            var link=WidgetText(panel,"Product or app link (where people can buy or download it)","");
+            string[] ratings={"No rating","5","4.5","4","3.5","3","2.5","2","1.5","1"};
+            var rating=WidgetChoice(panel,"Your rating (out of 5)",0,ratings);
+            var review=WidgetText(panel,"Your review (required with a rating; shown on the page)","",true);
+            var pros=WidgetText(panel,"Pros (one per line)","",true);
+            var cons=WidgetText(panel,"Cons (one per line)","",true);
+            var reviewer=WidgetChoice(panel,"Reviewed by",0,authors.Count==0?new[]{"(add an author first with Author & byline)"}:authors.Select(a=>a.name).ToArray());
+            var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8)};
+            Action fill=delegate {
+                var i=pick.SelectedIndex>=0&&pick.SelectedIndex<items.Count?items[pick.SelectedIndex]:new SchemaTools.Item{kind="product",currency=BriefValue("target_country").ToLowerInvariant().Contains("philippines")||BriefValue("target_country")==""?"PHP":"USD"};
+                kind.SelectedIndex=i.kind=="app"?1:0;name.Text=i.name??"";brand.Text=i.brand??"";description.Text=i.description??"";image.Text=i.image??"";
+                price.Text=i.price??"";currency.SelectedIndex=Math.Max(0,Array.IndexOf(currencies,i.currency??"PHP"));
+                availability.SelectedIndex=i.availability=="OutOfStock"?1:i.availability=="PreOrder"?2:0;os.Text=i.os??"";link.Text=i.url??"";
+                rating.SelectedIndex=Math.Max(0,Array.IndexOf(ratings,String.IsNullOrWhiteSpace(i.rating)?"No rating":i.rating));
+                review.Text=i.review??"";pros.Text=i.pros??"";cons.Text=i.cons??"";
+            };
+            Func<SchemaTools.Item> read=delegate {
+                return new SchemaTools.Item{kind=kind.SelectedIndex==1?"app":"product",name=name.Text.Trim(),brand=brand.Text.Trim(),description=description.Text.Trim(),
+                    image=image.Text.Trim(),price=price.Text.Trim(),currency=currencies[Math.Max(0,currency.SelectedIndex)],
+                    availability=new[]{"InStock","OutOfStock","PreOrder"}[Math.Max(0,availability.SelectedIndex)],os=os.Text.Trim(),url=link.Text.Trim(),
+                    rating=rating.SelectedIndex<=0?"":ratings[rating.SelectedIndex],review=review.Text.Trim(),pros=pros.Text.Trim(),cons=cons.Text.Trim()};
+            };
+            Action refreshPick=delegate {
+                pick.Items.Clear();
+                foreach(var i in items)pick.Items.Add(new ComboBoxItem{Content=i.name});
+                pick.Items.Add(new ComboBoxItem{Content="+ New item"});
+            };
+            pick.SelectionChanged+=delegate{if(pick.SelectedIndex>=0)fill();};
+            fill();
+            panel.Children.Add(feedback);
+            var actions=new WrapPanel();
+            Action<string> apply=delegate(string message) {
+                SchemaTools.Author who=authors.Count==0||reviewer.SelectedIndex<0||reviewer.SelectedIndex>=authors.Count?null:authors[reviewer.SelectedIndex];
+                ApplySeoToolEdit(SchemaTools.ApplyItems(EditedText(),items,who,IsBlogPost(file.Substring(root.Length+1))));
+                feedback.Text=message+" Choose Save changes in the editor to keep it.";
+            };
+            actions.Children.Add(makeButton("Save item to page",delegate {
+                var item=read();
+                SchemaTools.Validate(item);
+                int index=pick.SelectedIndex>=0&&pick.SelectedIndex<items.Count?pick.SelectedIndex:-1;
+                var backup=new List<SchemaTools.Item>(items);
+                if(index>=0)items[index]=item;else items.Add(item);
+                try { apply("\""+item.name+"\" is on the page."); }
+                catch { items.Clear(); items.AddRange(backup); throw; }
+                refreshPick(); pick.SelectedIndex=items.IndexOf(item);
+            }));
+            actions.Children.Add(makeButton("Remove item",delegate {
+                int index=pick.SelectedIndex;
+                if(index<0||index>=items.Count)return;
+                string removed=items[index].name;
+                items.RemoveAt(index);
+                apply("\""+removed+"\" removed.");
+                refreshPick(); pick.SelectedIndex=items.Count;
+            }));
+            actions.Children.Add(makeButton("Close",dialog.Close));
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
         void OpenSeoTools() {
             if(file==null||!IsPage(file)) { status.Text="Choose a website page to use SEO tools.";return; }
             var dialog=new Window { Owner=this, Title="SEO tools", Width=650, SizeToContent=SizeToContent.Height,
@@ -1418,6 +1678,8 @@ namespace AgenticStudio
                 feedback.Text="WebPage schema added in the editor. Save changes to keep it.";
             }));
             if(keywordSettings!=null)pageActions.Children.Add(makeButton("Target keywords",delegate {OpenKeywordTargets(dialog);}));
+            pageActions.Children.Add(makeButton("Author & byline",delegate {OpenAuthorDialog(dialog);}));
+            pageActions.Children.Add(makeButton("Products, apps & reviews",delegate {OpenProductsDialog(dialog);}));
             panel.Children.Add(pageActions);
             panel.Children.Add(new TextBlock { Text="Site files", FontWeight=FontWeights.SemiBold, Foreground=Brushes.Wheat,
                 Margin=new Thickness(0,15,0,5) });
