@@ -14,7 +14,11 @@ using Microsoft.Win32;
 namespace AgenticStudio {
     // Per-website "Search engines" window: plain-language checklist, one-click submission, IndexNow file export.
     internal sealed class SearchWindow : Window {
-        readonly string jobDirectory, origin, projectPath;
+        readonly string jobDirectory, projectPath;
+        string origin;
+        readonly TextBlock heading;
+        readonly StackPanel domainPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 4) };
+        readonly TextBox domainBox = new TextBox { Padding = new Thickness(8), Margin = new Thickness(0, 6, 0, 6), MaxLength = 200, FontSize = 14 };
         readonly Func<string,Action,Button> button;
         readonly Brush ink, muted;
         readonly StackPanel list = new StackPanel();
@@ -31,8 +35,19 @@ namespace AgenticStudio {
             WindowStartupLocation=WindowStartupLocation.CenterOwner; Background=panel; Foreground=ink;
             var body=new StackPanel{Margin=new Thickness(22)};
             Content=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-            body.Children.Add(Text(origin==""?"Search engines":"Search engines for "+origin.Replace("https://",""),24,ink));
+            heading=Text(origin==""?"Search engines":"Search engines for "+origin.Replace("https://",""),24,ink);
+            body.Children.Add(heading);
             body.Children.Add(Text("Agentic tells Google, Bing, Yandex, Naver, Seznam and Yep about your pages automatically after every live publish. ✔ is ready, ⏳ means Google is still working on it (nothing to fix), and ! or ✖ shows how to fix it.",13,muted));
+            // No address yet: ask for it right here (website details may be locked once the AI has started).
+            domainPanel.Children.Add(Text("Which address is this website live at?",15,ink));
+            domainPanel.Children.Add(Text("Type the domain you connected in Vercel, for example magicjjili.com. Agentic saves it for this website and its other tasks.",12,muted));
+            System.Windows.Automation.AutomationProperties.SetName(domainBox,"Website address");
+            domainPanel.Children.Add(domainBox);
+            var saveDomain=button("Save address",delegate { SaveDomain(); });
+            saveDomain.HorizontalAlignment=HorizontalAlignment.Left;
+            domainPanel.Children.Add(saveDomain);
+            domainPanel.Visibility=origin==""?Visibility.Visible:Visibility.Collapsed;
+            body.Children.Add(domainPanel);
             list.Margin=new Thickness(0,14,0,8);
             body.Children.Add(list);
             feedback=Text("",13,ink); feedback.Margin=new Thickness(0,4,0,10);
@@ -53,12 +68,41 @@ namespace AgenticStudio {
             Loaded+=delegate { Check(); };
         }
 
+        void SaveDomain() {
+            string input=domainBox.Text.Trim();
+            Uri url;
+            if(!Uri.TryCreate(input.Contains("://")?input:"https://"+input,UriKind.Absolute,out url)||url.HostNameType!=UriHostNameType.Dns||!url.Host.Contains(".")||url.UserInfo!=""||
+                (url.Scheme!="https"&&url.Scheme!="http")) { feedback.Text="Enter just the address, for example magicjjili.com."; domainBox.Focus(); return; }
+            string host=url.IdnHost.TrimEnd('.').ToLowerInvariant();
+            if(host.EndsWith(".vercel.app")) { feedback.Text="That is a Vercel test address. Enter your own domain (the one search engines should show)."; return; }
+            int updated=0;
+            try {
+                var current=Data.Read(Path.Combine(jobDirectory,"brief.json"));
+                string baseName=Data.Get(current,"project_name").Split(new[]{" - "},StringSplitOptions.None)[0].Trim();
+                foreach(string job in Directory.GetDirectories(Path.GetDirectoryName(jobDirectory))) {
+                    string briefFile=Path.Combine(job,"brief.json");
+                    if(!File.Exists(briefFile))continue;
+                    var brief=Data.Read(briefFile);
+                    bool same=String.Equals(Path.GetFullPath(job),Path.GetFullPath(jobDirectory),StringComparison.OrdinalIgnoreCase)||
+                        (baseName!=""&&Data.Get(brief,"domain")==""&&Data.Get(brief,"existing_site")==""&&
+                         String.Equals(Data.Get(brief,"project_name").Split(new[]{" - "},StringSplitOptions.None)[0].Trim(),baseName,StringComparison.OrdinalIgnoreCase));
+                    if(!same)continue;
+                    brief["domain"]=host; Data.Save(briefFile,brief); updated++;
+                }
+            } catch(Exception error) { feedback.Text="Could not save the address: "+error.Message; return; }
+            origin="https://"+host;
+            heading.Text="Search engines for "+host;
+            domainPanel.Visibility=Visibility.Collapsed;
+            feedback.Text="Saved "+host+(updated>1?" for "+updated+" tasks of this website":"")+". Checking your live site…";
+            Check();
+        }
+
         void Add(Panel bar,string label,Action action){var b=button(label,action);b.Margin=new Thickness(0,0,6,6);bar.Children.Add(b);actions.Add(b);}
         TextBlock Text(string value,double size,Brush color){return new TextBlock{Text=value,FontSize=size,Foreground=color,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,6)};}
         void Busy(bool busy,string message){foreach(var b in actions)b.IsEnabled=!busy;if(message!=null)feedback.Text=message;}
 
         async void Check() {
-            if(origin==""){feedback.Text="Add the production domain to this website's brief first (Edit brief > Production domain).";return;}
+            if(origin==""){feedback.Text="Type your website's address above (for example magicjjili.com), then select Save address.";domainBox.Focus();return;}
             Busy(true,"Checking your live site and asking Google what it has read and indexed… this can take up to a minute.");
             string output=await Task.Run(()=>Studio.RunSeoAgent(180000,"site-status","--job",jobDirectory,"--origin",origin));
             Busy(false,"");

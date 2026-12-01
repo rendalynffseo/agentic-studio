@@ -78,7 +78,7 @@ namespace AgenticStudio {
             var mapHint = T("Click a workshop to see its stages. Scroll to zoom, then drag to explore.", 13, Muted);
             mapHint.Margin = new Thickness(0, 8, 0, 14);
             heading.Children.Add(mapHint);
-            guildMap = new GuildMap(Button, delegate(string group) { filter = group; Render(); taskScroll.ScrollToTop(); });
+            guildMap = new GuildMap(Button, delegate(string group) { filter = group; Render(); taskScroll.ScrollToTop(); ShowStation(group); });
             var villageHeader = new DockPanel { Margin = new Thickness(0,0,0,12) };
             var mapPreview = guildMap.Minimap();
             mapPreview.Margin = new Thickness(12,0,0,0);
@@ -780,6 +780,111 @@ namespace AgenticStudio {
             return true;
         }
 
+        // ---- Workshop popup: what this station does, each AI step, and live updates while it works ----
+        Window stationWindow;
+        void ShowStation(string station) {
+            if(String.IsNullOrEmpty(job)||station=="all")return;
+            if(stationWindow!=null){stationWindow.Close();stationWindow=null;}
+            string name=guildMap.StationName(station);
+            string directory=JobDirectory;
+            var window=new Window{Title=name+" workshop",Owner=this,Width=560,Height=640,MinHeight=360,MaxHeight=SystemParameters.WorkArea.Height-35,
+                Background=Panel,Foreground=Ink,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+            stationWindow=window;
+            var layout=new DockPanel{Margin=new Thickness(22)};window.Content=layout;
+            var head=new StackPanel();DockPanel.SetDock(head,Dock.Top);layout.Children.Add(head);
+            var title=T(name+" workshop",24,Ink);title.FontWeight=FontWeights.SemiBold;head.Children.Add(title);
+            var badge=T("",13,Ink);badge.FontWeight=FontWeights.SemiBold;badge.Margin=new Thickness(0,6,0,4);head.Children.Add(badge);
+            var busy=new ProgressBar{IsIndeterminate=true,Height=4,Foreground=Gold,Background=B("#303937"),BorderThickness=new Thickness(0),Margin=new Thickness(0,4,0,8)};head.Children.Add(busy);
+            var bottom=new WrapPanel{Margin=new Thickness(0,12,0,0)};DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);
+            var body=new StackPanel();
+            var scroll=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};layout.Children.Add(scroll);
+            var dots=new[]{"●  ○  ○","○  ●  ○","○  ○  ●"};int frame=0;
+            string fingerprintShown="";
+            Action refresh=null;
+            refresh=delegate {
+                Dictionary<string,object> latest;
+                try{latest=Data.Read(Path.Combine(directory,"state.json"));}catch{return;}
+                var steps=Data.Rows(latest,"tasks").Where(t=>Data.TaskGroup(t)==station).ToList();
+                bool working=steps.Any(t=>Data.Get(t,"status")=="running"), failed=steps.Any(t=>Data.Get(t,"status")=="failed");
+                bool done=steps.Count>0&&steps.All(t=>Data.Get(t,"status")=="done");
+                frame=(frame+1)%dots.Length;
+                badge.Text=steps.Count==0?"This task has no steps in this workshop.":working?"AI is working here now   "+dots[frame]:failed?"!  Needs your help":done?"✔  Finished":"⏳  Waiting for its turn";
+                badge.Foreground=working?Gold:failed?Gold:done?B("#99c2a8"):Muted;
+                busy.Visibility=working?Visibility.Visible:Visibility.Collapsed;
+                // Rebuild the step list and live feed only when something changed.
+                string eventsFile=Path.Combine(directory,"worker-events.jsonl");
+                long size=File.Exists(eventsFile)?new FileInfo(eventsFile).Length:0;
+                string print=String.Join("|",steps.Select(t=>Data.Get(t,"id")+Data.Get(t,"status")+Data.Get(t,"attempts")))+"|"+size;
+                if(print==fingerprintShown)return;
+                fingerprintShown=print;
+                body.Children.Clear();
+                int doneCount=steps.Count(t=>Data.Get(t,"status")=="done");
+                if(steps.Count>0){var progress=T(doneCount+" of "+steps.Count+" steps in this workshop are done.",12,Muted);progress.Margin=new Thickness(0,0,0,10);body.Children.Add(progress);}
+                foreach(var step in steps) {
+                    string state=Data.Get(step,"status");
+                    var card=new StackPanel();
+                    var row=new DockPanel();
+                    var chip=T(state=="done"?"✔ Done":state=="running"?"● Working now":state=="failed"?"! Needs help":"⏳ Waiting",11,state=="done"?B("#99c2a8"):state=="running"||state=="failed"?Gold:Muted);
+                    DockPanel.SetDock(chip,Dock.Right);row.Children.Add(chip);
+                    var stepTitle=T(Data.TaskTitle(step),15,Ink);stepTitle.FontWeight=FontWeights.SemiBold;row.Children.Add(stepTitle);
+                    card.Children.Add(row);
+                    var what=T(Data.TaskDescription(step),12,Muted);what.Margin=new Thickness(0,4,0,4);what.LineHeight=18;card.Children.Add(what);
+                    card.Children.Add(T("AI helper: "+Data.Get(step,"agent").Replace("-agent","").Replace('-',' ')+(Data.Get(step,"attempts")!=""&&Data.Get(step,"attempts")!="0"&&Data.Get(step,"attempts")!="1"?" · try "+Data.Get(step,"attempts"):""),11,B("#8fa196")));
+                    if(state=="failed"){var why=T(Data.Get(step,"failure"),12,Ink);why.Margin=new Thickness(0,6,0,0);card.Children.Add(why);}
+                    string artifact=Path.Combine(directory,Data.Get(step,"artifact").Replace('/',Path.DirectorySeparatorChar));
+                    if(state=="done"&&File.Exists(artifact)) {
+                        string summary="";
+                        try{var handoff=Data.Read(artifact);summary=Data.Get(handoff,"summary");if(summary=="")summary=Data.Get(handoff,"handoff");}catch{}
+                        if(summary!=""){var said=T("What it did: "+(summary.Length>320?summary.Substring(0,317)+"…":summary),12,Ink);said.Margin=new Thickness(0,6,0,0);said.LineHeight=18;card.Children.Add(said);}
+                        string capture=artifact;
+                        var view=Button("Read the full handoff",delegate{ReadFile(capture);});view.HorizontalAlignment=HorizontalAlignment.Left;view.Margin=new Thickness(0,8,0,0);card.Children.Add(view);
+                    }
+                    var border=Card(card,state=="running"?Gold:state=="failed"?B("#655438"):Line);border.Margin=new Thickness(0,0,0,10);body.Children.Add(border);
+                }
+                // Live updates from the AI (its own plain-language messages, handoffs and status).
+                if(working||steps.Any(t=>Data.Get(t,"status")=="done")) {
+                    var feedTitle=T(working?"Live from the AI":"Latest updates",15,Ink);feedTitle.FontWeight=FontWeights.SemiBold;feedTitle.Margin=new Thickness(0,8,0,6);body.Children.Add(feedTitle);
+                    var agents=new HashSet<string>(steps.Select(t=>Data.Get(t,"agent")));
+                    var lines=new List<Tuple<DateTime,string,string>>();
+                    if(File.Exists(eventsFile)) {
+                        string[] raw;
+                        try{using(var stream=new FileStream(eventsFile,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))using(var reader=new StreamReader(stream))raw=reader.ReadToEnd().Split('\n');}catch{raw=new string[0];}
+                        string currentAgent="";
+                        foreach(string line in raw) {
+                            if(line.Trim()=="")continue;
+                            Dictionary<string,object> e;
+                            try{e=new System.Web.Script.Serialization.JavaScriptSerializer{MaxJsonLength=8000000}.Deserialize<Dictionary<string,object>>(line);}catch{continue;}
+                            string type=Data.Get(e,"type"),message=Data.Get(e,"message").Trim(),agent=Data.Get(e,"agent");
+                            if(type=="status"&&agent!="")currentAgent=agent;
+                            var handoffAgent=System.Text.RegularExpressions.Regex.Match(message,@"^([a-z-]+-agent) completed");
+                            string owner=handoffAgent.Success?handoffAgent.Groups[1].Value:currentAgent;
+                            if(!agents.Contains(owner))continue;
+                            if(type!="message"&&type!="handoff"&&!(type=="status"&&message!=""))continue;
+                            if(message.StartsWith("Working: "))message="Started: "+Data.TaskTitle(steps.First(t=>Data.Get(t,"agent")==owner));
+                            DateTime at;DateTime.TryParse(Data.Get(e,"at"),out at);
+                            lines.Add(Tuple.Create(at.ToLocalTime(),type,message.Length>420?message.Substring(0,417)+"…":message));
+                        }
+                    }
+                    if(lines.Count==0)body.Children.Add(T(working?"The AI has just started. Its updates appear here as it works.":"No saved updates for this workshop.",12,Muted));
+                    foreach(var item in lines.Skip(Math.Max(0,lines.Count-10)).Reverse()) {
+                        var entry=new StackPanel{Margin=new Thickness(0,0,0,8)};
+                        TimeSpan ago=DateTime.Now-item.Item1;
+                        string when=item.Item1.Year<2000?"":ago.TotalMinutes<1?"just now":ago.TotalMinutes<60?(int)ago.TotalMinutes+" min ago":ago.TotalHours<24?(int)ago.TotalHours+" h ago":item.Item1.ToString("MMM d, HH:mm");
+                        entry.Children.Add(T((item.Item2=="handoff"?"✔ ":item.Item2=="status"?"● ":"💬 ")+when,10,B("#8fa196")));
+                        var text=T(item.Item3,12,item.Item2=="handoff"?B("#99c2a8"):Ink);text.LineHeight=18;entry.Children.Add(text);
+                        body.Children.Add(entry);
+                    }
+                }
+            };
+            var openWorker=Primary("Open AI worker",StartWork);openWorker.Margin=new Thickness(0,0,8,0);bottom.Children.Add(openWorker);
+            var close=Button("Close",delegate{window.Close();});close.IsCancel=true;bottom.Children.Add(close);
+            var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1.2)};
+            timer.Tick+=delegate{refresh();};
+            window.Loaded+=delegate{refresh();timer.Start();};
+            window.Closed+=delegate{timer.Stop();if(stationWindow==window)stationWindow=null;};
+            window.Show();
+        }
+
         void DeleteSelectedTask() {
             if(state==null||String.IsNullOrEmpty(job))return;
             string directory=JobDirectory;
@@ -1159,6 +1264,8 @@ namespace AgenticStudio {
                 }catch(Exception error){errorText.Text=error.Message;}
             });submit.Background=Gold;submit.Foreground=B("#202723");buttons.Children.Add(submit);var cancel=Button("Cancel",delegate{window.Close();});cancel.Margin=new Thickness(10,0,0,0);buttons.Children.Add(cancel);wrap.Children.Add(buttons);window.ShowDialog();
         }
+        // Hidden check: open a workshop popup and render it to a PNG, then exit.
+        public void StationSnapshot(string station,string file){ShowStation(station);var w=stationWindow;var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};timer.Tick+=delegate{timer.Stop();if(w!=null){var bitmap=new RenderTargetBitmap((int)w.ActualWidth,(int)w.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render((Visual)w.Content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(file))encoder.Save(stream);}Application.Current.Shutdown();};timer.Start();}
         // Hidden check: render the Colors & fonts window for a folder to a PNG, then exit.
         public void ThemeSnapshot(string folder,string file){var w=new ThemeWindow(folder,"example.com",Button,Panel,Ink,Muted,Gold){Owner=this};var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};timer.Tick+=delegate{timer.Stop();var bitmap=new RenderTargetBitmap((int)w.ActualWidth,(int)w.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render((Visual)w.Content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(file))encoder.Save(stream);Application.Current.Shutdown();};w.Loaded+=delegate{timer.Start();};w.Show();}
         // Hidden check: render the website editor for a folder to a PNG, then exit.
@@ -1178,6 +1285,7 @@ namespace AgenticStudio {
                     var state=Data.Read(Path.Combine(Data.Root,"jobs","first-site","state.json"));var tasks=Data.Rows(state,"tasks");if(tasks.Count!=11)throw new Exception("Expected 11 stages");if(tasks.Select(t=>Data.TaskGroup(t)).Distinct().Count()!=6)throw new Exception("Expected six stations");Data.Queue("status","--job",Path.Combine(Data.Root,"jobs","first-site"));File.WriteAllText(Path.Combine(Data.Root,"desktop","self-test-result.txt"),"PASS: native JSON loading, 11 stages, six station groups, and Node queue interoperability.");return;
                 }
                 var app=new Application();using(var theme=File.OpenRead(Path.Combine(Data.Root,"desktop","Theme.xaml")))app.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(theme));app.DispatcherUnhandledException+=delegate(object sender,DispatcherUnhandledExceptionEventArgs e){File.WriteAllText(Path.Combine(Data.Root,"desktop","error.log"),e.Exception.ToString());Popup.Show(e.Exception.Message,"Agentic Studio");e.Handled=true;};var window=new Studio();
+                if(args.Length==3&&args[0]=="--station-snapshot"){window.Loaded+=delegate{var t=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};t.Tick+=delegate{t.Stop();window.StationSnapshot(args[1],args[2]);};t.Start();};}
                 if(args.Length==3&&args[0]=="--theme-snapshot"){window.Loaded+=delegate{window.ThemeSnapshot(args[1],args[2]);};}
                 if(args.Length==3&&args[0]=="--editor-snapshot"){window.Loaded+=delegate{window.EditorSnapshot(args[1],args[2]);};}
                 if(args.Length==2&&args[0]=="--snapshot"){var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};timer.Tick+=delegate{timer.Stop();window.Snapshot(args[1]);};window.Loaded+=delegate{timer.Start();};}
