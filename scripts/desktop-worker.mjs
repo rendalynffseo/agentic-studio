@@ -1,7 +1,7 @@
 import {EventEmitter} from 'node:events';
 import readline from 'node:readline';
 import {spawn} from 'node:child_process';
-import {doctor,findEngine,runWorker,redact,controlWorker,recoverWorker,draftHomepage,openWebsitePreview,workspace} from '../lib/desktop-worker.mjs';
+import {doctor,findEngine,runWorker,redact,controlWorker,recoverWorker,draftHomepage,draftFaq,openWebsitePreview,workspace} from '../lib/desktop-worker.mjs';
 const [command,...args]=process.argv.slice(2);
 const emit=event=>process.stdout.write(JSON.stringify(event)+'\n');
 try{
@@ -11,6 +11,12 @@ try{
   let input='';
   for await(const chunk of process.stdin){input+=chunk;if(input.length>262144)throw new Error('The homepage draft request is too long.');}
   emit(await draftHomepage(JSON.parse(input)));
+ }
+ else if(command==='draft-faq'){
+  process.stdin.setEncoding('utf8');
+  let input='';
+  for await(const chunk of process.stdin){input+=chunk;if(input.length>262144)throw new Error('The FAQ request is too long.');}
+  emit(await draftFaq(JSON.parse(input)));
  }
  else if(command==='preview-site'){
   if(args.length!==2)throw new Error('Choose an editable website page to preview.');

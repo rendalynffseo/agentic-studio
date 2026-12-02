@@ -24,6 +24,7 @@ $arguments += (Join-Path $PSScriptRoot 'Popup.cs')
 $arguments += (Join-Path $PSScriptRoot 'WebsiteCopy.cs')
 $arguments += (Join-Path $PSScriptRoot 'ThemeWindow.cs')
 $arguments += (Join-Path $PSScriptRoot 'SchemaTools.cs')
+$arguments += (Join-Path $PSScriptRoot 'WidgetGallery.cs')
 $arguments += (Join-Path $PSScriptRoot 'GuildMap.cs')
 & $compiler $arguments
 if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed.' }

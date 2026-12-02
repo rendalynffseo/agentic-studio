@@ -190,11 +190,15 @@ namespace AgenticStudio {
                 throw new InvalidOperationException("Choose who wrote the review (the author) before adding ratings.");
             // Visible cards
             var cards = new StringBuilder();
-            cards.Append(ProductsStart + "\n<section class=\"agentic-products\" data-agentic-products=\"" + E(Json.Serialize(items)) + "\" style=\"display:grid;gap:1rem;margin:2rem 0\">\n");
+            // Its own section: an H2 for one item, or an H2 with an H3 per item, so it never sits under an unrelated heading.
+            bool single = items.Count == 1;
+            cards.Append(ProductsStart + "\n<section class=\"agentic-products\" data-agentic-products=\"" + E(Json.Serialize(items)) + "\" aria-label=\"" + E(single ? items[0].name : "Products and apps on this page") + "\" style=\"width:calc(100% - 2rem);max-width:65ch;margin:2rem auto;display:grid;gap:1rem\">\n");
+            if (!single) cards.Append("<h2>" + (items.All(i => i.kind == "app") ? "Apps on this page" : items.All(i => i.kind == "product") ? "Products on this page" : "Products and apps on this page") + "</h2>\n");
+            string tag = single ? "h2" : "h3";
             foreach (var item in items) {
                 cards.Append("<div class=\"agentic-product\" style=\"border:1px solid rgba(127,127,127,.35);border-radius:12px;padding:1rem;display:flex;gap:1rem;flex-wrap:wrap\">");
                 if (!String.IsNullOrWhiteSpace(item.image)) cards.Append("<img src=\"" + E(item.image) + "\" alt=\"" + E(item.name) + "\" style=\"width:140px;height:auto;border-radius:8px;object-fit:contain\" loading=\"lazy\">");
-                cards.Append("<div style=\"flex:1;min-width:220px\"><h3 style=\"margin:0 0 .4rem\">" + E(item.name) + "</h3>");
+                cards.Append("<div style=\"flex:1;min-width:220px\"><" + tag + " style=\"margin:0 0 .4rem\">" + E(item.name) + "</" + tag + ">");
                 if (!String.IsNullOrWhiteSpace(item.brand)) cards.Append("<p style=\"margin:0 0 .3rem;opacity:.8\">By " + E(item.brand) + "</p>");
                 if (!String.IsNullOrWhiteSpace(item.description)) cards.Append("<p style=\"margin:0 0 .5rem\">" + E(item.description) + "</p>");
                 if (!String.IsNullOrWhiteSpace(item.price)) cards.Append("<p style=\"margin:0 0 .5rem\"><strong>" + E(Money(item.price, item.currency)) + "</strong>" + (item.kind == "product" ? " · " + Availability(item.availability) : "") + (item.kind == "app" && !String.IsNullOrWhiteSpace(item.os) ? " · " + E(item.os) : "") + "</p>");
@@ -249,6 +253,31 @@ namespace AgenticStudio {
             return InsertInHead(html, ProductSchemaStart + Script(list.Count == 1 ? list[0] : (object)list) + ProductSchemaEnd);
         }
 
+        // Re-draw existing product/app cards in the current format (called before a live publish).
+        internal static int RefreshAll(string folder) {
+            int changed = 0;
+            foreach (string path in SiteEditor.SiteFiles(folder).Where(p => Regex.IsMatch(p, @"\.html?$", RegexOptions.IgnoreCase))) {
+                string html = System.IO.File.ReadAllText(path);
+                if (!html.Contains(ProductsStart)) continue;
+                var items = PageItems(html);
+                if (items.Count == 0) continue;
+                var reviewer = PageAuthor(html);
+                if (reviewer == null) {
+                    var m = Regex.Match(html, "\"review\":\\{[^<]*?\"author\":\\{\"@type\":\"Person\",\"name\":\"([^\"]+)\"");
+                    if (m.Success) reviewer = new Author { name = m.Groups[1].Value };
+                }
+                if (items.Any(i => !String.IsNullOrWhiteSpace(i.rating)) && reviewer == null) continue;
+                string updated;
+                try { updated = ApplyItems(html, items, reviewer, SiteEditor.IsBlogPost(path.Substring(folder.Length + 1))); } catch { continue; }
+                if (updated == html) continue;
+                var time = System.IO.File.GetLastWriteTimeUtc(path);
+                System.IO.File.WriteAllText(path, updated);
+                System.IO.File.SetLastWriteTimeUtc(path, time);
+                changed++;
+            }
+            return changed;
+        }
+
         static Dictionary<string, object> Notes(string[] lines) {
             return new Dictionary<string, object> { { "@type", "ItemList" }, { "itemListElement", lines.Select((l, i) => (object)new Dictionary<string, object> { { "@type", "ListItem" }, { "position", i + 1 }, { "name", l } }).ToList() } };
         }
@@ -276,6 +305,10 @@ namespace AgenticStudio {
                 withItems.Contains("aggregateRating") || PageItems(withItems).Count != 2)
                 throw new Exception("Product/review cards or schema are wrong: " + withItems);
             if (ApplyItems(withItems, items, author, true) != withItems) throw new Exception("Saving the same products twice changed the page.");
+            if (!withItems.Contains("<h2>Products and apps on this page</h2>") || !withItems.Contains("<h3 style=\"margin:0 0 .4rem\">Game Pad X</h3>") || !withItems.Contains("max-width:65ch;margin:2rem auto"))
+                throw new Exception("Product cards do not use their own heading section.");
+            string one = ApplyItems(page, new List<Item> { items[1] }, author, true);
+            if (!one.Contains("<h2 style=\"margin:0 0 .4rem\">Lucky App</h2>") || one.Contains("<h3")) throw new Exception("A single app card should use an H2.");
             if (ApplyItems(withItems, new List<Item>(), author, true).Contains("agentic:product")) throw new Exception("Removing all products left blocks behind.");
             try { ApplyItems(page, new List<Item> { new Item { kind = "product", name = "Fake", rating = "5" } }, author, true); throw new Exception("Accepted a rating without review text."); }
             catch (InvalidOperationException) { }

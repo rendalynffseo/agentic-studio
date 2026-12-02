@@ -11,6 +11,7 @@
   "homepage_scope": "build",
   "homepage_word_target": 4500,
   "writing_voice": "human",
+  "workflow_speed": "fast",
   "domain": "",
   "existing_site": "",
   "seed_topics": [],

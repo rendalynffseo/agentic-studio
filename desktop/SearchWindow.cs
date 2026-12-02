@@ -19,6 +19,11 @@ namespace AgenticStudio {
         readonly TextBlock heading;
         readonly StackPanel domainPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 4) };
         readonly TextBox domainBox = new TextBox { Padding = new Thickness(8), Margin = new Thickness(0, 6, 0, 6), MaxLength = 200, FontSize = 14 };
+        // Guided "Add to Google Search Console" card
+        readonly TextBlock gscStep1, gscStep2, gscStep3;
+        readonly Button gscSignIn, gscConnect, gscPublish, gscOpen;
+        readonly Action openSetup, publish;
+        readonly Func<string> websiteFolder;
         readonly Func<string,Action,Button> button;
         readonly Brush ink, muted;
         readonly StackPanel list = new StackPanel();
@@ -27,7 +32,8 @@ namespace AgenticStudio {
         string indexNowKey = "";
 
         internal SearchWindow(string jobDirectory,string domain,string projectPath,Func<string,Action,Button> button,
-            Brush panel,Brush ink,Brush muted,Action openSetup) {
+            Brush panel,Brush ink,Brush muted,Action openSetup,Func<string> websiteFolder=null,Action publish=null) {
+            this.openSetup=openSetup; this.websiteFolder=websiteFolder; this.publish=publish;
             this.jobDirectory=jobDirectory; this.projectPath=projectPath??""; this.button=button; this.ink=ink; this.muted=muted;
             origin=String.IsNullOrWhiteSpace(domain)?"":(domain.StartsWith("http",StringComparison.OrdinalIgnoreCase)?domain.Trim():"https://"+domain.Trim());
             Title="Search engines"; Width=640; Height=680; MinHeight=420;
@@ -48,6 +54,22 @@ namespace AgenticStudio {
             domainPanel.Children.Add(saveDomain);
             domainPanel.Visibility=origin==""?Visibility.Visible:Visibility.Collapsed;
             body.Children.Add(domainPanel);
+            var gsc=new StackPanel();
+            var gscTitle=Text("Google Search Console",17,ink); gscTitle.FontWeight=FontWeights.SemiBold; gsc.Children.Add(gscTitle);
+            gsc.Children.Add(Text("Three easy steps. No codes to copy: Agentic proves to Google that the website is yours.",12,muted));
+            gscStep1=Text("1.  Checking your Google sign-in…",13,ink); gsc.Children.Add(gscStep1);
+            gscStep2=Text("",13,ink); gsc.Children.Add(gscStep2);
+            gscStep3=Text("",13,ink); gsc.Children.Add(gscStep3);
+            var gscButtons=new WrapPanel{Margin=new Thickness(0,4,0,0)};
+            gscSignIn=button("Sign in with Google",delegate { openSetup(); RefreshGoogle(); });
+            gscConnect=button("Add to Google Search Console",delegate { ConnectGoogle(); });
+            gscConnect.Background=new SolidColorBrush(Color.FromRgb(241,194,119)); gscConnect.Foreground=panel;
+            gscPublish=button("Publish now",delegate { if(publish!=null)publish(); RefreshGoogle(); Check(); });
+            gscOpen=button("Open Search Console",delegate { Process.Start(new ProcessStartInfo("https://search.google.com/search-console"){UseShellExecute=true}); });
+            foreach(var b in new[]{gscSignIn,gscConnect,gscPublish,gscOpen}){b.Margin=new Thickness(0,0,6,6);b.Visibility=Visibility.Collapsed;gscButtons.Children.Add(b);}
+            gsc.Children.Add(gscButtons);
+            body.Children.Add(new Border{Child=gsc,BorderBrush=new SolidColorBrush(Color.FromRgb(140,117,75)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),
+                Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,10,0,4),Background=new SolidColorBrush(Color.FromRgb(58,64,45))});
             list.Margin=new Thickness(0,14,0,8);
             body.Children.Add(list);
             feedback=Text("",13,ink); feedback.Margin=new Thickness(0,4,0,10);
@@ -57,7 +79,6 @@ namespace AgenticStudio {
             Add(bar,"Check again",delegate { Check(); });
             Add(bar,"Submit now",delegate { Submit(); });
             Add(bar,"Save IndexNow file",SaveKey);
-            Add(bar,"Google sign-in",delegate { openSetup(); Check(); });
             Add(bar,"Open report",delegate {
                 string report=Path.Combine(jobDirectory,"artifacts","indexing-live-check.md");
                 if(File.Exists(report))Process.Start(new ProcessStartInfo("notepad.exe",Data.Quote(report)){UseShellExecute=true});
@@ -65,7 +86,50 @@ namespace AgenticStudio {
             var close=button("Close",delegate { Close(); }); close.IsCancel=true; close.Margin=new Thickness(0,12,0,0);
             body.Children.Add(close);
             body.Children.Add(Text("Submitting asks search engines to crawl your pages. Each search engine decides whether a page is indexed and where it ranks.",11,muted));
-            Loaded+=delegate { Check(); };
+            Loaded+=delegate { RefreshGoogle(); Check(); };
+        }
+
+        async void RefreshGoogle() {
+            string output=await Task.Run(()=>origin==""?Studio.RunSeoAgent("status"):Studio.RunSeoAgent("status","--origin",origin));
+            Dictionary<string,object> data=null;
+            try{data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(output);}catch{}
+            var g=data!=null&&data.ContainsKey("google")?data["google"] as Dictionary<string,object>:null;
+            bool signedIn=g!=null&&true.Equals(g.ContainsKey("connected")?g["connected"]:null);
+            string property=g==null?"":Data.Get(g,"property_for_origin");
+            gscStep1.Text=signedIn?"1.  ✔  Signed in with Google as "+Data.Get(g,"email"):"1.  ✖  Sign in with Google (one time, in your browser)";
+            gscStep2.Text=origin==""?"2.  ✖  Type your website address above and select Save address":"2.  ✔  Website address: "+origin.Replace("https://","");
+            if(property!="") gscStep3.Text="3.  ✔  "+origin.Replace("https://","")+" is in your Google Search Console. Agentic sends your sitemap after every publish.";
+            else if(gscPublish.Visibility!=Visibility.Visible) gscStep3.Text="3.  Add your website to Google Search Console";
+            gscSignIn.Visibility=signedIn?Visibility.Collapsed:Visibility.Visible;
+            gscConnect.Visibility=signedIn&&origin!=""&&property==""?Visibility.Visible:Visibility.Collapsed;
+            gscOpen.Visibility=property!=""?Visibility.Visible:Visibility.Collapsed;
+            if(property!="")gscPublish.Visibility=Visibility.Collapsed;
+        }
+
+        async void ConnectGoogle() {
+            if(origin==""){feedback.Text="Type your website's address above first.";return;}
+            gscConnect.IsEnabled=false;
+            gscStep3.Text="3.  Working on it… asking Google to confirm the website is yours.";
+            string folder=null;
+            try { folder=websiteFolder==null?null:websiteFolder(); } catch { folder=null; }
+            var args=new List<string>{"google-connect","--origin",origin};
+            if(!String.IsNullOrEmpty(folder)){args.Add("--project");args.Add(folder);}
+            string output=await Task.Run(()=>Studio.RunSeoAgent(120000,args.ToArray()));
+            gscConnect.IsEnabled=true;
+            Dictionary<string,object> data=null;
+            try{data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(output);}catch{}
+            string step=data==null?"error":Data.Get(data,"step");
+            if(step=="done") {
+                gscStep3.Text="3.  ✔  Added to your Google Search Console"+(true.Equals(data.ContainsKey("sitemap_submitted")?data["sitemap_submitted"]:null)?" and your sitemap was sent to Google.":".");
+                gscPublish.Visibility=Visibility.Collapsed;
+                RefreshGoogle(); Check();
+            } else if(step=="publish") {
+                gscStep3.Text="3.  Almost done! Google needs to see a small proof file on your live website. Select Publish now and choose Live. Agentic finishes adding the site to Search Console automatically right after publishing.";
+                gscPublish.Visibility=publish==null?Visibility.Collapsed:Visibility.Visible;
+            } else if(step=="sign_in") {
+                gscStep3.Text="3.  Sign in with Google first (step 1).";
+                openSetup(); RefreshGoogle();
+            } else gscStep3.Text="3.  Google did not confirm it yet: "+(data==null?output.Trim():Data.Get(data,"message"))+" Try again in a few minutes.";
         }
 
         void SaveDomain() {
@@ -94,6 +158,7 @@ namespace AgenticStudio {
             heading.Text="Search engines for "+host;
             domainPanel.Visibility=Visibility.Collapsed;
             feedback.Text="Saved "+host+(updated>1?" for "+updated+" tasks of this website":"")+". Checking your live site…";
+            RefreshGoogle();
             Check();
         }
 

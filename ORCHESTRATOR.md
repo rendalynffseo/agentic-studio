@@ -36,6 +36,8 @@ Use `node workflow.mjs agent-prompt --job <directory> --agent <next-agent>` for 
 
 - Structured data is part of delivery: follow templates/STRUCTURED-DATA.md. Show authors from the brief's `authors` as a visible byline with Person schema. Add Product, App and Review schema only from owner-supplied `products`, and never invent prices, ratings or reviews. The audit flags incomplete or risky markup.
 
+- Task purpose wins over leftover notes: a task's `request` and type (for example a blog update with `blog_enabled: true`, or a design-only redesign) define what it must do. If `additional_instructions` contain a note copied from an earlier task that contradicts that purpose (for example "Design-only task" on a blog task, or a temporary preview-signup note when `signup_url` is set), follow the task purpose, record the ignored note in the handoff, and continue. Stop only for real contradictions within the current request.
+
 - Indexing is part of delivery: follow `templates/INDEXING.md`. Development builds for discovery (self-canonicals, no orphan pages, sitemap with lastmod, robots Sitemap line). Technical SEO must save a passing `node lib/seo-agent.mjs audit` report (queue-enforced). After release, the indexing agent runs `live-check` and, when deployment is authorized, submits crawlable URLs to IndexNow and the sitemap to Google Search Console, then sets a coverage recheck date for measurement (`seo-agent inspect`). Submission requests crawling; only Search Console data proves indexing.
 
 ## Homepage standard

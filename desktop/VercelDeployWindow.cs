@@ -324,9 +324,9 @@ namespace AgenticStudio {
                 if(live&&siteDomain.Trim()!=""){ // the site's stable IndexNow key must ship with this deploy
                     string keyOrigin=siteDomain.Trim().StartsWith("http",StringComparison.OrdinalIgnoreCase)?siteDomain.Trim():"https://"+siteDomain.Trim();
                     await Task.Run(()=>Studio.RunSeoAgent("indexnow-key","--project",folder,"--origin",keyOrigin));
-                    await Task.Run(()=>Studio.RunSeoAgent("latest-posts","--project",folder,"--origin",keyOrigin,"--blog-path",String.IsNullOrWhiteSpace(blogPath)?"/blog/":blogPath)); // homepage links new posts
-                    await Task.Run(()=>Studio.RunSeoAgent("feed","--project",folder,"--origin",keyOrigin,"--blog-path",String.IsNullOrWhiteSpace(blogPath)?"/blog/":blogPath)); // blog feed for Google
-                    await Task.Run(()=>Studio.RunSeoAgent("sitemap-dates","--project",folder)); // tells search engines which pages changed
+                    try { SchemaTools.RefreshAll(folder); SitePageField.RefreshCtas(folder); } catch { } // product/app cards in the current format (own heading, article width)
+                    // Canonicals, complete sitemap with dates, robots.txt, homepage links to new posts and the blog feed.
+                    await Task.Run(()=>Studio.RunSeoAgent(120000,"prepare-live","--job",jobDirectory,"--project",folder,"--origin",keyOrigin,"--blog-path",String.IsNullOrWhiteSpace(blogPath)?"/blog/":blogPath));
                     await Task.Run(()=>Studio.RunSeoAgent(90000,"google-prepare","--project",folder,"--origin",keyOrigin)); // lets Agentic add the site to the user's Search Console
                 }
                 string output=await Task.Run(()=>Run("deploy --yes --project "+project.Id+" --scope "+project.Scope+

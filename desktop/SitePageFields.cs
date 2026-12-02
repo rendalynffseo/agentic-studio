@@ -21,6 +21,13 @@ namespace AgenticStudio {
         internal List<FooterColumn> Columns = new List<FooterColumn>();
     }
 
+    public sealed class FooterNotice {
+        public string badge { get; set; }
+        public string notice { get; set; }
+        public string heading { get; set; }
+        public string text { get; set; }
+    }
+
     internal sealed class SitePageField {
         internal string Label, Group, Value, Attribute;
         internal bool MainContent;
@@ -359,6 +366,48 @@ namespace AgenticStudio {
                 (list==null?markup:"<li>"+markup+"</li>")+Environment.NewLine);
         }
 
+        // A new page based on another page's layout: page-specific content, schema and managed blocks are removed.
+        internal static string NewPageFrom(string template,string title,string route,string description) {
+            string html=template;
+            foreach(string marker in new[]{"faq","faq-schema","webpage-schema","homepage-draft","products","product-schema","author-schema","byline","auto-schema","latest-posts","post-body","breadcrumbs"}) {
+                string start="<!-- agentic:"+marker+":start -->", end="<!-- agentic:"+marker+":end -->";
+                int a, b;
+                while((a=html.IndexOf(start,StringComparison.Ordinal))>=0&&(b=html.IndexOf(end,a,StringComparison.Ordinal))>a)html=html.Remove(a,b+end.Length-a);
+            }
+            html=Regex.Replace(html,@"<script\b[^>]*application/ld\+json[^>]*>[\s\S]*?</script>\s*","",RegexOptions.IgnoreCase);
+            string encodedTitle=WebUtility.HtmlEncode(title.Trim());
+            var oldTitle=Regex.Match(html,@"<title\b[^>]*>([\s\S]*?)</title\s*>",RegexOptions.IgnoreCase);
+            if(oldTitle.Success) {
+                var parts=WebUtility.HtmlDecode(oldTitle.Groups[1].Value).Split(new[]{" | "," – "," — "},StringSplitOptions.None);
+                string suffix=parts.Length>1?" | "+WebUtility.HtmlEncode(parts[parts.Length-1].Trim()):"";
+                html=html.Remove(oldTitle.Index,oldTitle.Length).Insert(oldTitle.Index,"<title>"+encodedTitle+suffix+"</title>");
+            }
+            Func<string,string,string> setMeta=(key,value)=>{
+                var m=Regex.Match(html,@"<meta\b[^>]*(?:name|property)=[""']"+Regex.Escape(key)+@"[""'][^>]*>",RegexOptions.IgnoreCase);
+                if(!m.Success)return html;
+                if(String.IsNullOrEmpty(value))return html.Remove(m.Index,m.Length);
+                return html.Remove(m.Index,m.Length).Insert(m.Index,Regex.Replace(m.Value,@"content=(""[^""]*""|'[^']*')","content=\""+WebUtility.HtmlEncode(value)+"\"",RegexOptions.IgnoreCase));
+            };
+            html=setMeta("description",description); html=setMeta("og:description",description); html=setMeta("og:title",title.Trim());
+            var canonical=Regex.Match(html,@"<link\b[^>]*rel=[""']canonical[""'][^>]*href=[""']([^""']+)[""'][^>]*>|<link\b[^>]*href=[""']([^""']+)[""'][^>]*rel=[""']canonical[""'][^>]*>",RegexOptions.IgnoreCase);
+            if(canonical.Success) {
+                Uri old;
+                string href=canonical.Groups[1].Success&&canonical.Groups[1].Value!=""?canonical.Groups[1].Value:canonical.Groups[2].Value;
+                if(Uri.TryCreate(href,UriKind.Absolute,out old)){string url=old.GetLeftPart(UriPartial.Authority)+route;html=html.Remove(canonical.Index,canonical.Length).Insert(canonical.Index,"<link rel=\"canonical\" href=\""+url+"\">");html=setMeta("og:url",url);}
+                else html=html.Remove(canonical.Index,canonical.Length);
+            }
+            string content=Environment.NewLine+"<div class=\"agentic-new-page\" style=\"width:calc(100% - 2rem);max-width:65ch;margin:2rem auto 3rem\">"+
+                "<h1>"+encodedTitle+"</h1></div>"+Environment.NewLine;
+            var main=FindRegion(html,token=>Tag(token,"main"));
+            if(main!=null) {
+                int start=main.Open.Index+main.Open.Length;
+                return html.Remove(start,main.Close.Index-start).Insert(start,content);
+            }
+            var body=FindRegion(html,token=>Tag(token,"body"));
+            if(body==null)throw new InvalidOperationException("The chosen page has no body to copy its design from.");
+            return html.Insert(body.Open.Index+body.Open.Length,"<main>"+content+"</main>");
+        }
+
         internal static IEnumerable<string> PrimaryMenuLinks(string html) {
             var header=FindRegion(html,token=>Tag(token,"header"));
             var nav=FindRegion(html,token=>Tag(token,"nav")&&
@@ -569,9 +618,9 @@ namespace AgenticStudio {
                 "<a href=\""+address+"\" style=\"display:inline-block;padding:.65em 1.1em;border-radius:.4em;background:"+
                 colors[value.Design]+";color:"+backgrounds[value.Design]+";font-weight:700\">"+escape(value.Label)+"</a></div>";
             string image=String.IsNullOrWhiteSpace(value.Image)?"":
-                "<div style=\""+layout+"\"><img src=\""+
+                "<div style=\""+layout+"\"><a href=\""+address+"\" style=\"display:block\"><img src=\""+
                 new SitePageField {Attribute="src",Quote='"',Label="CTA image address"}.Encode(value.Image)+"\" alt=\""+escape(value.Alt)+
-                "\" style=\"display:block;width:100%;height:auto;border-radius:.4em\"></div>";
+                "\" style=\"display:block;width:100%;height:auto;border-radius:.4em\"></a></div>";
             string block=CtaStart+"<aside class=\"agentic-cta-widget\" data-cta-layout=\""+value.Layout+
                 "\" data-cta-position=\""+value.Position+"\" data-cta-design=\""+value.Design+
                 "\" style=\"max-width:68rem;margin:1.5rem auto;padding:1.25rem;border-radius:.7em;background:"+
@@ -580,6 +629,137 @@ namespace AgenticStudio {
                 (value.Layout==2?text+image:image+text)+"</aside>"+CtaEnd;
             int index=value.Position==0?main.Open.Index+main.Open.Length:main.Close.Index;
             return html.Insert(index,block);
+        }
+
+        // The link around an image (empty when it is not clickable).
+        internal static string ImageLink(string html,int imageStart) {
+            var before=Regex.Match(html.Substring(0,imageStart),@"<a\b[^>]*\bhref=[""']([^""']*)[""'][^>]*>\s*$",RegexOptions.IgnoreCase);
+            return before.Success?WebUtility.HtmlDecode(before.Groups[1].Value):"";
+        }
+
+        // Make an image clickable, change where it goes, or (empty link) make it a plain image again.
+        internal static string SetImageLink(string html,int imageStart,string link) {
+            var img=Regex.Match(html.Substring(imageStart),@"^<img\b[^>]*>",RegexOptions.IgnoreCase);
+            if(!img.Success)throw new InvalidOperationException("This image changed. Select the page again and try once more.");
+            int imgEnd=imageStart+img.Length;
+            var before=Regex.Match(html.Substring(0,imageStart),@"<a\b[^>]*>\s*$",RegexOptions.IgnoreCase);
+            var after=Regex.Match(html.Substring(imgEnd),@"^\s*</a\s*>",RegexOptions.IgnoreCase);
+            bool wrapped=before.Success&&after.Success;
+            string encoded=String.IsNullOrWhiteSpace(link)?null:new SitePageField {Attribute="href",Quote='"',Label="Image link"}.Encode(link);
+            if(wrapped) {
+                if(encoded==null) return html.Remove(imgEnd,after.Length).Remove(before.Index,before.Length);
+                string tag=Regex.IsMatch(before.Value,@"\bhref=",RegexOptions.IgnoreCase)
+                    ?Regex.Replace(before.Value,@"\bhref=(""[^""]*""|'[^']*'|[^\s>]+)","href=\""+encoded+"\"",RegexOptions.IgnoreCase)
+                    :before.Value.Insert(2," href=\""+encoded+"\"");
+                return html.Remove(before.Index,before.Length).Insert(before.Index,tag);
+            }
+            if(encoded==null)return html;
+            return html.Insert(imgEnd,"</a>").Insert(imageStart,"<a href=\""+encoded+"\" style=\"display:block\">");
+        }
+
+        // After a page is deleted: remove links to it. Menu items and list/card entries (li, article) are removed;
+        // links inside normal text become plain text, so no broken links remain.
+        internal static string RemoveLinksTo(string html,string route) {
+            string path=route.TrimEnd('/');
+            var link=new Regex(@"<a\b[^>]*\bhref=[""'](?:https?://[^/""']+)?"+Regex.Escape(path)+@"/?(?:[#?][^""']*)?[""'][^>]*>([\s\S]*?)</a\s*>",RegexOptions.IgnoreCase);
+            for(int guard=0;guard<200;guard++) {
+                var m=link.Match(html);
+                if(!m.Success)break;
+                string tag; int start;
+                var chain=EnclosingTags(html,m.Index);
+                tag=chain.Count>0?chain[0].Item1:""; start=chain.Count>0?chain[0].Item2:-1;
+                // A link in a card's heading (or a list item's paragraph) removes the whole card or item;
+                // a link in normal text (even inside a blog article) just becomes plain text.
+                if(chain.Count>1&&Regex.IsMatch(tag,"^h[1-6]$")&&(chain[1].Item1=="article"||chain[1].Item1=="li")){tag=chain[1].Item1;start=chain[1].Item2;}
+                else if(chain.Count>1&&tag=="p"&&chain[1].Item1=="li"){tag="li";start=chain[1].Item2;}
+                if(tag=="li"||tag=="article") {
+                    var region=FindRegion(html,token=>token.Index==start&&Tag(token,tag),start);
+                    if(region!=null){html=html.Remove(region.Open.Index,region.Close.Index+region.Close.Length-region.Open.Index);continue;}
+                }
+                html=(tag=="nav"||tag=="header"||tag=="footer")?html.Remove(m.Index,m.Length):html.Remove(m.Index,m.Length).Insert(m.Index,m.Groups[1].Value);
+            }
+            return html;
+        }
+
+        // Innermost meaningful element that contains a position (li, article, nav, header, footer, p, headings, td, section, div, main).
+        static List<Tuple<string,int>> EnclosingTags(string html,int index) {
+            var stack=new List<Tuple<string,int>>();
+            foreach(Match token in Tokens.Matches(html)) {
+                if(token.Index>=index)break;
+                string name=token.Groups["tag"].Value.ToLowerInvariant();
+                if(name==""||VoidTags.Contains(name)||token.Value.EndsWith("/>"))continue;
+                if(token.Value.StartsWith("</")) { int at=stack.FindLastIndex(t=>t.Item1==name); if(at>=0)stack.RemoveRange(at,stack.Count-at); }
+                else stack.Add(Tuple.Create(name,token.Index));
+            }
+            var wanted=new HashSet<string>{"li","article","nav","header","footer","p","h1","h2","h3","h4","h5","h6","td","section","div","main","body"};
+            var chain=new List<Tuple<string,int>>();
+            for(int i=stack.Count-1;i>=0;i--) if(wanted.Contains(stack[i].Item1)) chain.Add(stack[i]);
+            return chain;
+        }
+        static void EnclosingTag(string html,int index,out string tag,out int start) {
+            var stack=new List<Tuple<string,int>>();
+            foreach(Match token in Tokens.Matches(html)) {
+                if(token.Index>=index)break;
+                string name=token.Groups["tag"].Value.ToLowerInvariant();
+                if(name==""||VoidTags.Contains(name)||token.Value.EndsWith("/>"))continue;
+                if(token.Value.StartsWith("</")) { int at=stack.FindLastIndex(t=>t.Item1==name); if(at>=0)stack.RemoveRange(at,stack.Count-at); }
+                else stack.Add(Tuple.Create(name,token.Index));
+            }
+            var wanted=new HashSet<string>{"li","article","nav","header","footer","p","h1","h2","h3","h4","h5","h6","td","section","div","main","body"};
+            for(int i=stack.Count-1;i>=0;i--) if(wanted.Contains(stack[i].Item1)) { tag=stack[i].Item1; start=stack[i].Item2; return; }
+            tag=""; start=-1;
+        }
+
+        internal static int RefreshCtas(string folder) {
+            int changed=0;
+            foreach(string path in SiteEditor.SiteFiles(folder).Where(p=>Regex.IsMatch(p,@"\.html?$",RegexOptions.IgnoreCase))) {
+                string html=System.IO.File.ReadAllText(path);
+                string block=ManagedBlock(html,CtaStart,CtaEnd);
+                if(block==null||!Regex.IsMatch(block,@"<img\b",RegexOptions.IgnoreCase)||Regex.IsMatch(block,@"<a\b[^>]*>\s*<img\b",RegexOptions.IgnoreCase))continue;
+                string updated;
+                try { updated=SetCta(html,ReadCta(html)); } catch { continue; }
+                if(updated==html)continue;
+                var time=System.IO.File.GetLastWriteTimeUtc(path);
+                System.IO.File.WriteAllText(path,updated);
+                System.IO.File.SetLastWriteTimeUtc(path,time);
+                changed++;
+            }
+            return changed;
+        }
+
+        // Site-wide footer notices: an age / responsible-gambling line and a content disclosure, at the top of the footer.
+        const string NoticeStart="<!-- agentic:footer-notice:start -->", NoticeEnd="<!-- agentic:footer-notice:end -->";
+        internal static FooterNotice ReadFooterNotice(string html) {
+            string block=ManagedBlock(html,NoticeStart,NoticeEnd);
+            if(block==null)return null;
+            var m=Regex.Match(block,@"data-agentic-notice=""([^""]*)""");
+            try { return m.Success?new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<FooterNotice>(WebUtility.HtmlDecode(m.Groups[1].Value)):null; } catch { return null; }
+        }
+        internal static string SetFooterNotice(string html,FooterNotice notice) {
+            string previous=ManagedBlock(html,NoticeStart,NoticeEnd);
+            if(previous!=null)html=html.Replace(previous,"");
+            if(notice==null)return html;
+            Func<string,string> e=v=>WebUtility.HtmlEncode((v??"").Trim());
+            bool age=!String.IsNullOrWhiteSpace(notice.notice), disclosure=!String.IsNullOrWhiteSpace(notice.text);
+            if(!age&&!disclosure)return html;
+            var block=new StringBuilder(NoticeStart);
+            block.Append("<div class=\"agentic-footer-notice\" data-agentic-notice=\""+e(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(notice))+"\" style=\"max-width:72rem;margin:0 auto;padding:1.25rem 1rem .25rem;font-size:.95rem;line-height:1.65\">");
+            if(age) {
+                block.Append("<p style=\"display:flex;align-items:center;gap:.65rem;margin:0 0 1rem\">");
+                if(!String.IsNullOrWhiteSpace(notice.badge))block.Append("<span style=\"display:inline-block;flex:none;border:2px solid #c0262d;color:#c0262d;font-weight:800;border-radius:.4rem;padding:.05rem .45rem;line-height:1.5\">"+e(notice.badge)+"</span>");
+                block.Append("<span>"+e(notice.notice)+"</span></p>");
+            }
+            if(age&&disclosure)block.Append("<hr style=\"border:0;border-top:1px solid rgba(127,127,127,.35);margin:0 0 1rem\">");
+            if(disclosure) {
+                if(!String.IsNullOrWhiteSpace(notice.heading))block.Append("<p style=\"margin:0 0 .35rem\"><strong>"+e(notice.heading)+"</strong></p>");
+                block.Append("<p style=\"margin:0 0 1rem;opacity:.85\">"+e(notice.text)+"</p>");
+            }
+            block.Append("<hr style=\"border:0;border-top:1px solid rgba(127,127,127,.35);margin:0\"></div>"+NoticeEnd);
+            var body=FindRegion(html,token=>Tag(token,"body"));
+            if(body==null)throw new InvalidOperationException("This page has no body for the footer notices.");
+            var footer=FindRegion(html,token=>Tag(token,"footer"),body.Open.Index+body.Open.Length,body.Close.Index);
+            int at=footer!=null?footer.Open.Index+footer.Open.Length:body.Close.Index;
+            return html.Insert(at,block.ToString());
         }
 
         internal static string RemovePageImage(string html,int ordinal) {
@@ -605,7 +785,7 @@ namespace AgenticStudio {
             return html.Remove(token.Index,token.Length);
         }
 
-        internal static string AddPageBlock(string html,string kind,string text,string address=null) {
+        internal static string AddPageBlock(string html,string kind,string text,string address=null,string link=null) {
             var main=FindRegion(html,token=>Tag(token,"main"));
             if(main==null)throw new InvalidOperationException("This page needs a main content area before adding a block.");
             if(String.IsNullOrWhiteSpace(text))throw new InvalidOperationException("Enter some text for the block.");
@@ -617,6 +797,8 @@ namespace AgenticStudio {
                 case "image":
                     block="<img src=\""+new SitePageField {Attribute="src",Quote='"',Label="Image address"}.Encode(address)+
                         "\" alt=\""+encoded+"\" style=\"display:block;max-width:100%;height:auto\">";
+                    if(!String.IsNullOrWhiteSpace(link))
+                        block="<a href=\""+new SitePageField {Attribute="href",Quote='"',Label="Image link"}.Encode(link)+"\" style=\"display:block\">"+block+"</a>";
                     break;
                 case "button":
                     if(String.IsNullOrWhiteSpace(address))throw new InvalidOperationException("Enter a link address.");

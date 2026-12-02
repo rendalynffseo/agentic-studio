@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker,draftHomepage,openWebsitePreview} from './lib/desktop-worker.mjs';
+import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker,draftHomepage,draftFaq,openWebsitePreview} from './lib/desktop-worker.mjs';
 
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'desktop-worker-')),job=path.join(root,'jobs','test');fs.mkdirSync(path.join(root,'desktop'),{recursive:true});
@@ -177,8 +177,65 @@ test('worker keeps normal sandbox settings and masks credential-shaped log value
  const secret='sk-proj-'+ 'A'.repeat(32);assert.ok(!redact('Authorization: Bearer '+secret+' key='+secret).includes(secret));
 });
 test('another desktop window addresses controls to the current lock owner',()=>{
- const f=fixture();try{const release=acquireLock(f.root,f.job);controlWorker(f.root,f.job,'pause');const request=JSON.parse(fs.readFileSync(path.join(f.root,'desktop/worker-control.json'),'utf8'));assert.equal(request.nonce,release.owner.nonce);assert.equal(request.command,'pause');assert.throws(()=>controlWorker(f.root,f.job,'unknown'));release();}finally{f.cleanup();}
+ const f=fixture();try{const release=acquireLock(f.root,f.job);controlWorker(f.root,f.job,'pause');const request=JSON.parse(fs.readFileSync(path.join(f.job,'worker-control.json'),'utf8'));assert.equal(request.nonce,release.owner.nonce);assert.equal(request.command,'pause');assert.throws(()=>controlWorker(f.root,f.job,'unknown'));release();}finally{f.cleanup();}
 });
 test('recovery refuses a live owner and marks interrupted work for review without losing files',()=>{
  const f=fixture();try{const state=f.state();state.tasks[0].status='running';fs.writeFileSync(path.join(f.job,'state.json'),JSON.stringify(state));fs.writeFileSync(path.join(f.job,'artifacts/partial.md'),'Keep this');const release=acquireLock(f.root,f.job);assert.throws(()=>recoverWorker(f.root,f.job),/already running/);release();recoverWorker(f.root,f.job);assert.equal(f.state().tasks[0].status,'failed');assert.ok(fs.existsSync(path.join(f.job,'artifacts/partial.md')));assert.equal(f.state().tasks[1].status,'pending');}finally{f.cleanup();}
+});
+
+test('FAQ drafts: at least 10 grounded questions, cleaned, deduplicated',async()=>{
+ const faqs=Array.from({length:12},(_,i)=>({question:'Question number '+i+' about signup',answer:'A clear answer number '+i+' taken from the page content.'}));
+ faqs.push({question:'Question number 1 about signup?',answer:'Duplicate question should be dropped by the cleaner.'});
+ faqs.push({question:'Too short?',answer:'x'});
+ let prompt='';
+ const send=async(url,options)=>{prompt=JSON.parse(options.body).messages[0].content;return Response.json({choices:[{message:{content:JSON.stringify({faqs})}}]});};
+ const noCodex=()=>assert.fail('must not launch Codex');
+ const result=await draftFaq({site:'Example',content:'Page content about signup.',count:10,provider:'deepseek',model:'deepseek-v4-pro',apiKey:'k',existing:['Question number 0 about signup?']},workspace,noCodex,send);
+ assert.equal(result.faqs.length,11,'existing and duplicate questions are removed');
+ assert.ok(result.faqs.every(f=>f.question.endsWith('?')));
+ assert.match(prompt,/only with facts stated in content/);
+ await assert.rejects(draftFaq({content:'x',count:10,provider:'deepseek',model:'m',apiKey:'k'},workspace,noCodex,async()=>Response.json({choices:[{message:{content:JSON.stringify({faqs:faqs.slice(0,5)})}}]})),/at least 10/);
+ await assert.rejects(draftFaq({content:'x',count:5,provider:'deepseek',model:'m',apiKey:'k'},workspace,noCodex,send),/invalid/);
+});
+
+test('fast mode runs a whole phase in one engine session, still validating every step',async()=>{
+ const f=fixture(),events=[];let sessions=0,efforts=[];
+ try{
+  const brief=JSON.parse(fs.readFileSync(path.join(f.job,'brief.json'),'utf8'));brief.workflow_speed='fast';fs.writeFileSync(path.join(f.job,'brief.json'),JSON.stringify(brief));
+  const launch=(engine,args)=>{
+   sessions++;const i=args.indexOf('-c');efforts.push(i>=0?args[i+1]:null);
+   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();let prompt='';child.stdin.on('data',d=>prompt+=d);
+   child.stdin.on('finish',()=>setImmediate(()=>{
+    assert.match(prompt,/FAST MODE, ONE SESSION, SEVERAL ROLES/);
+    for(const [n,task] of f.state().tasks.entries()){
+     if(task.status==='done')continue;
+     if(task.status==='pending')assert.equal(spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),'claim','--job',f.job,'--agent',task.agent],{encoding:'utf8'}).status,0);
+     const evidence='artifacts/'+task.id+'-out.md';fs.writeFileSync(path.join(f.job,evidence),'Output created by the simulated engine process, step '+n+'.');
+     fs.writeFileSync(path.join(f.job,task.artifact),JSON.stringify({stage_id:task.id,agent:task.agent,summary:'Fixture work',handoff:'Next',decisions:[],assumptions:[],sources:[],outputs:[evidence],checks:[{name:'Fixture',passed:true,evidence}],limitations:[]}));
+     assert.equal(spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),'complete','--job',f.job,'--agent',task.agent],{encoding:'utf8'}).status,0);
+    }
+    child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Phase done'}})+'\n');child.emit('close',0);
+   }));return child;
+  };
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch});
+  assert.equal(sessions,1,'queue + planning (both Plan phase) ran in one session');
+  assert.deepEqual(efforts,['model_reasoning_effort="low"']);
+  assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.equal(events.filter(e=>e.type==='handoff').length,2,'each step is reported once');
+ }finally{f.cleanup();}
+});
+
+test('per-website locks allow up to 3 workers at once',async()=>{
+ const {activeWorkers,MAX_WORKERS,lockFile}=await import('./lib/desktop-worker.mjs');
+ const f=fixture();
+ try{
+  const jobs=[1,2,3].map(n=>{const dir=path.join(f.root,'jobs','other'+n);fs.mkdirSync(dir,{recursive:true});return dir;});
+  const releases=[acquireLock(f.root,jobs[0]),acquireLock(f.root,jobs[1])];
+  assert.equal(activeWorkers(f.root,f.job),2);
+  const third=acquireLock(f.root,f.job);
+  assert.equal(MAX_WORKERS,3);
+  assert.throws(()=>acquireLock(f.root,jobs[2]),/Up to 3 websites/);
+  third();releases.forEach(r=>r());
+  assert.ok(!fs.existsSync(lockFile(f.job)));
+ }finally{f.cleanup();}
 });

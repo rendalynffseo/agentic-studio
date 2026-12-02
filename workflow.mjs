@@ -7,7 +7,7 @@ import {recommendTemplate,applySelectionToBrief,loadTemplateLibrary} from './lib
 import {normalizeUserContent,activeUserContent,prepareUserContent,validatePlacementMap,verifyUserContent,saveUserContent} from './lib/user-content.mjs';
 
 import {teamTasks,agentPrompt} from './lib/agent-team.mjs';
-import {homepageWordRange,checkSite} from './lib/voice-check.mjs';
+import {homepageWordRange,checkSite,taskBaseline} from './lib/voice-check.mjs';
 const now = () => new Date().toISOString();
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 function save(file, value) {
@@ -34,7 +34,7 @@ function validateVoice(job, brief, task, data) {
   const report = read(evidence(job, reportPath));
   requireThat(report?.tool === 'voice-check' && typeof report.dir === 'string' && report.dir, 'voice-check.json must come from lib/voice-check.mjs');
   requireThat(fs.existsSync(report.dir), `The checked site folder no longer exists: ${report.dir}`);
-  const fresh = checkSite({dir: report.dir, brief});
+  const fresh = checkSite({dir: report.dir, brief, baseline: taskBaseline(job, brief)});
   const failing = fresh.pages.filter(p => !p.passed);
   requireThat(fresh.pages.length > 0, 'The voice check found no homepage or blog posts in the checked folder');
   if (failing.length) throw new Error(`Human voice check failed on ${failing.map(p => p.route).join(', ')}: ${failing[0].issues.filter(i => i.severity === 'error').map(i => i.message).slice(0, 3).join(' ')} See artifacts/voice-check.md.`);

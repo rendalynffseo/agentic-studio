@@ -81,7 +81,7 @@ namespace AgenticStudio {
             bool wasAttached=attached;
             attached=false;
             try{
-                string lockFile=Path.Combine(Data.Root,"desktop","worker-runtime.lock");
+                string lockFile=Path.Combine(jobDirectory,"worker.lock");
                 if(process==null&&File.Exists(lockFile)){
                     var owner=Data.Read(lockFile);
                     int pid;

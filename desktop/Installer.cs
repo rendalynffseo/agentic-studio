@@ -101,7 +101,7 @@ internal static class Installer
 
             try
             {
-                if (!File.Exists(Path.Combine(destination, "desktop", "worker-runtime.lock")) &&
+                if (!WorkerRunning(destination) &&
                     !IsAppRunning(destination))
                     DesktopUpdate.Check(destination);
                 using (var app = Process.Start(new ProcessStartInfo(Path.Combine(destination, Executable)) {
@@ -138,8 +138,7 @@ internal static class Installer
 
             try
             {
-                if (IsAppRunning(destination) ||
-                    File.Exists(Path.Combine(destination, "desktop", "worker-runtime.lock")))
+                if (IsAppRunning(destination) || WorkerRunning(destination))
                     throw new IOException("Finish or stop the worker and close Agentic Studio before reinstalling.");
 
                 Extract(staging);
@@ -152,6 +151,26 @@ internal static class Installer
             }
             finally { gate.ReleaseMutex(); }
         }
+    }
+
+    // An AI worker is building a website (old shared lock, or a per-website lock whose process is still alive).
+    private static bool WorkerRunning(string destination)
+    {
+        var locks = new System.Collections.Generic.List<string> { Path.Combine(destination, "desktop", "worker-runtime.lock") };
+        string jobs = Path.Combine(destination, "jobs");
+        if (Directory.Exists(jobs)) foreach (string job in Directory.GetDirectories(jobs)) locks.Add(Path.Combine(job, "worker.lock"));
+        foreach (string file in locks)
+        {
+            try
+            {
+                if (!File.Exists(file)) continue;
+                var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(file), "\"pid\"\\s*:\\s*(\\d+)");
+                if (!m.Success) continue;
+                using (var p = Process.GetProcessById(int.Parse(m.Groups[1].Value))) if (!p.HasExited) return true;
+            }
+            catch { }
+        }
+        return false;
     }
 
     private static bool IsAppRunning(string destination)

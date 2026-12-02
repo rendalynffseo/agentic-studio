@@ -45,4 +45,6 @@ It fails when it finds:
 
 It also warns about identical section shapes, formula headings and repeated "X, Y and Z" lists. Every finding quotes the line to rewrite. Rewrite those lines in your own words; don't just swap synonyms.
 
+For tasks that keep existing pages (blog updates, affiliate updates, redesigns), only pages the task adds or changes are judged. Untouched older pages are listed as information and never block the task.
+
 The check catches the patterns readers notice. It cannot prove who wrote a text, and passing it is not a claim about any AI detector or about rankings.

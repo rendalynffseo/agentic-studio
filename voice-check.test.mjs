@@ -102,3 +102,27 @@ test('QA cannot pass a human-voice brief without a real passing voice check', ()
   handoff(['artifacts/qa.md']);
   assert.doesNotThrow(() => validate(job, task));
 });
+
+test('keep-existing-pages tasks are only judged on the pages they add or change', async () => {
+  const {checkSite, taskBaseline} = await import('./lib/voice-check.mjs');
+  const robotic = '<html><body><main><h1>Old</h1>' + Array.from({length: 30}, (_, i) => `<p>${POOL[i % 40].replace(/^./, c => c.toUpperCase())} market stall sells fresh fish every single morning here.</p>`).join('') + '</main></body></html>';
+  const live = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-live-'));
+  const built = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-task-'));
+  for (const dir of [live, built]) {
+    fs.writeFileSync(path.join(dir, 'index.html'), page(300));
+    fs.mkdirSync(path.join(dir, 'blog', 'old'), {recursive: true});
+    fs.writeFileSync(path.join(dir, 'blog', 'old', 'index.html'), robotic);
+  }
+  fs.mkdirSync(path.join(built, 'blog', 'new'), {recursive: true});
+  fs.writeFileSync(path.join(built, 'blog', 'new', 'index.html'), page(900));
+  const brief = {homepage_scope: 'preserve', blog_enabled: true};
+  const baseline = {files: null, folder: live};
+  const report = checkSite({dir: built, brief, baseline});
+  assert.equal(report.passed, true, 'an untouched older page does not block the task');
+  const old = report.pages.find(p => p.route === '/blog/old/');
+  assert.equal(old.legacy, true); assert.equal(old.legacy_passed, false);
+  assert.equal(checkSite({dir: built, brief}).passed, false, 'without a baseline the old page would fail');
+  fs.writeFileSync(path.join(built, 'blog', 'old', 'index.html'), robotic.replace('<h1>Old</h1>', '<h1>Old</h1><p>Edited by the task to add one more robotic line here today.</p>'));
+  assert.equal(checkSite({dir: built, brief, baseline}).passed, false, 'a page the task changed is judged');
+  assert.equal(taskBaseline('nowhere', {homepage_scope: 'build'}), null, 'full builds are always judged in full');
+});

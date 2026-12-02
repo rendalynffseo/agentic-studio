@@ -18,3 +18,8 @@ The worker window reads only the recent end of the saved log. Individual logged 
 Desktop runs use `codex --search exec --json --sandbox workspace-write ...`; model choice comes from your existing Codex configuration. No bypass or full-access flags are used. Each task's deployment authorization remains binding; a local build is not a published site.
 
 Diagnostics: `node scripts/desktop-worker.mjs doctor`. Automated runtime tests are part of `npm test`. The explicitly invoked `node scripts/test-desktop-worker-live.mjs --run` uses the signed-in model for one temporary intake task, validates its real artifact, and removes that isolated task; it is not part of normal tests or app startup.
+
+## Fast mode and building several websites at once
+
+- **Fast mode** (default for new websites, see "Fast mode" in the website form): the worker runs each phase (Plan, Write, Build, Check, Release) in one AI session instead of starting a new session for every step. Every step is still claimed, saved and validated separately. Simple phases use lower reasoning effort. Untick it for the slower, thorough mode.
+- **Up to 3 websites at once:** open the AI worker for each website (select the website, then AI worker) and start it. Each website has its own lock (`worker.lock` in its task folder), and a fourth worker waits until one finishes.
