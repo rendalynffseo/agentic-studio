@@ -211,7 +211,7 @@ namespace AgenticStudio {
             rightGrid.Children.Add(selector);
             taskScroll.Content=inspector;Grid.SetRow(taskScroll,1);rightGrid.Children.Add(taskScroll);inspector.Margin=new Thickness(23,0,23,25);
             var status=new Grid{Background=B("#2B3023")};status.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});status.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});Grid.SetRow(status,2);layout.Children.Add(status);var statusText=T("●  Saved on this computer  ·  Updates automatically",9,B("#D5BB84"));statusText.VerticalAlignment=VerticalAlignment.Center;statusText.Margin=new Thickness(18,0,0,0);status.Children.Add(statusText);syncText.Foreground=Muted;syncText.FontSize=9;syncText.VerticalAlignment=VerticalAlignment.Center;syncText.Margin=new Thickness(0,0,17,0);Grid.SetColumn(syncText,1);status.Children.Add(syncText);
-            timer.Interval=TimeSpan.FromSeconds(2);timer.Tick+=delegate{Refresh(false);};Loaded+=delegate{Refresh(true);timer.Start();};Closed+=delegate{timer.Stop();};Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(AnyWorkerBusy){var busyWindow=workerWindows.Values.First(w=>w.Busy);e.Cancel=true;busyWindow.Show();busyWindow.Activate();Popup.Show(this,"An agent is working. Pause after the current agent or stop the worker before closing the app.","AI worker active");}};
+            timer.Interval=TimeSpan.FromSeconds(2);timer.Tick+=delegate{Refresh(false);};Loaded+=delegate{Refresh(true);timer.Start();if(Environment.GetCommandLineArgs().Length<=1)Prerequisites.EnsureAll(this);};Closed+=delegate{timer.Stop();};Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(AnyWorkerBusy){var busyWindow=workerWindows.Values.First(w=>w.Busy);e.Cancel=true;busyWindow.Show();busyWindow.Activate();Popup.Show(this,"An agent is working. Pause after the current agent or stop the worker before closing the app.","AI worker active");}};
         }
         static SolidColorBrush B(string value){return new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));}
         TextBlock T(string value,double size,Brush color){return new TextBlock{Text=value,FontSize=size,Foreground=color,TextWrapping=TextWrapping.Wrap};}
@@ -315,9 +315,7 @@ namespace AgenticStudio {
             Action check = null;
             var recheck = Button("Check again", delegate { if (check != null) check(); });
             runtimeActions.Children.Add(recheck);
-            var download = Button("Get Node.js", delegate {
-                Process.Start(new ProcessStartInfo("https://nodejs.org/en/download") { UseShellExecute = true });
-            });
+            var download = Button("Install automatically", delegate { Prerequisites.EnsureAll(window, true, delegate { if (check != null) check(); }); });
             download.Margin = new Thickness(8, 0, 0, 0);
             runtimeActions.Children.Add(download);
             var runtimeCard = Card(runtime, Line);
@@ -343,7 +341,7 @@ namespace AgenticStudio {
                 openWorker.IsEnabled = false;
                 result.Text = "Checking Node.js...";
                 string version = await System.Threading.Tasks.Task.Run(new Func<string>(CheckNode));
-                result.Text = version == null ? "✖  Not installed yet. Select Get Node.js, install it, then close and reopen Agentic Studio." : "✔  Ready (" + version + ")";
+                result.Text = version == null ? "✖  Not installed yet. Select Install automatically; agenticPower downloads and sets it up for you (no admin needed)." : "✔  Ready (" + version + ")";
                 result.Foreground = version == null ? Gold : B("#99c2a8");
                 download.Visibility = version == null ? Visibility.Visible : Visibility.Collapsed;
                 openWorker.IsEnabled = version != null;
@@ -1318,6 +1316,9 @@ namespace AgenticStudio {
         [STAThread]public static void Main(string[] args){
             try{
                 RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+                Prerequisites.UseBundledRuntime();
+                if(args.Length==1&&args[0]=="--install-dependencies"){Environment.ExitCode=Prerequisites.InstallAllHeadless();return;}
+                if(args.Length==2&&args[0]=="--prereq-test"){File.WriteAllText(Path.Combine(args[1],"prereq-test-result.txt"),Prerequisites.SelfTest(args[1]));return;}
                 if(args.Length>0&&args[0]=="--vercel-window-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","vercel-window-test-result.txt"),VercelDeployWindow.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--site-editor-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","site-editor-test-result.txt"),SiteEditor.SelfCheck());return;}
                 if(args.Length>0&&args[0]=="--theme-test"){File.WriteAllText(Path.Combine(Data.Root,"desktop","theme-test-result.txt"),SiteTheme.SelfCheck());return;}

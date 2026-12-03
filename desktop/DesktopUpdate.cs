@@ -99,10 +99,11 @@ internal static class DesktopUpdate
         return new MemoryStream(bytes, false);
     }
 
-    internal static void Apply(string root, Stream payload, long version, bool reinstall = false)
+    // force: Setup run by the owner replaces program files whatever build is installed (auto-update never forces).
+    internal static void Apply(string root, Stream payload, long version, bool reinstall = false, bool force = false)
     {
         long installed = InstalledVersion(root);
-        if (version < installed || (version == installed && !reinstall))
+        if (!force && (version < installed || (version == installed && !reinstall)))
             return;
 
         string staging = Path.Combine(root, ".update-" + Guid.NewGuid().ToString("N"));

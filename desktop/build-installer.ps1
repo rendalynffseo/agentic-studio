@@ -1,4 +1,4 @@
-param([ValidateRange(0, [long]::MaxValue)][long]$ReleaseNumber = 0)
+param([ValidateRange(0, [long]::MaxValue)][long]$ReleaseNumber = 0, [switch]$NoRuntime)
 $ErrorActionPreference = 'Stop'
 # A local build takes the newest published release number, so the app's GitHub auto-update does not
 # replace it with an older release on first launch. The next CI release has a higher number and still updates it.
@@ -43,6 +43,48 @@ try {
         $archive.Dispose()
     }
 
+    # Built-in runtime (Node.js + Codex AI engine) so a new PC needs no downloads. Kept as its own
+    # resource: app updates stay small, the runtime changes only when the installer is run.
+    $runtimeResource = @()
+    if (-not $NoRuntime) {
+        & (Join-Path $PSScriptRoot 'fetch-runtime.ps1')
+        $cache = if ($env:AGENTIC_RUNTIME_CACHE) { $env:AGENTIC_RUNTIME_CACHE } else { Join-Path $env:LOCALAPPDATA 'agenticPower-build\runtime-cache' }  # outside OneDrive/synced folders
+        $runtimeZip = Join-Path $cache 'runtime.zip'
+        $runtimeXz = Join-Path $cache 'runtime.tar.xz'
+        $versions = Join-Path $cache 'versions.json'
+        # Preferred: xz (maximum level) with Windows' built-in tar, about 40% smaller than zip.
+        $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+        if ((Test-Path $tar) -and (-not (Test-Path $runtimeXz) -or (Get-Item $runtimeXz).LastWriteTimeUtc -lt (Get-Item $versions).LastWriteTimeUtc)) {
+            Write-Host 'Compressing the built-in runtime with xz (a few minutes, done once per runtime version)'
+            if (Test-Path $runtimeXz) { Remove-Item $runtimeXz }
+            $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            & $tar -cf $runtimeXz --xz --options 'xz:compression-level=9,xz:threads=0' -C $cache node codex versions.json 2>&1 | Out-Null
+            $ok = $LASTEXITCODE -eq 0
+            $ErrorActionPreference = $previous
+            if (-not $ok) { Write-Warning 'This PC cannot make xz archives; using zip instead.'; if (Test-Path $runtimeXz) { Remove-Item $runtimeXz } }
+            else { (Get-Item $runtimeXz).LastWriteTimeUtc = [DateTime]::UtcNow }
+        }
+        if (Test-Path $runtimeXz) {
+            $runtimeResource = @("/resource:$runtimeXz,runtime.tar.xz", "/resource:$versions,runtime-versions.json")
+        }
+        elseif (-not (Test-Path $runtimeZip) -or (Get-Item $runtimeZip).LastWriteTimeUtc -lt (Get-Item $versions).LastWriteTimeUtc) {
+            Write-Host 'Packing the built-in runtime (about a minute)'
+            if (Test-Path $runtimeZip) { Remove-Item $runtimeZip }
+            $runtime = [IO.Compression.ZipFile]::Open($runtimeZip, 'Create')
+            try {
+                foreach ($folder in 'node', 'codex') {
+                    $base = Join-Path $cache $folder
+                    foreach ($file in Get-ChildItem $base -Recurse -File) {
+                        $entry = $folder + '/' + $file.FullName.Substring($base.Length + 1).Replace([string][char]92, '/')
+                        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($runtime, $file.FullName, $entry, 'Optimal')
+                    }
+                }
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($runtime, $versions, 'versions.json', 'Optimal')
+            } finally { $runtime.Dispose() }
+        }
+        if ($runtimeResource.Count -eq 0) { $runtimeResource = @("/resource:$runtimeZip,runtime.zip") }
+    }
+
     [void][IO.Directory]::CreateDirectory($outputDirectory)
     $arguments = @('/nologo', '/target:winexe', '/optimize+', "/out:$outputPath",
         "/resource:$payloadPath,payload.zip", "/win32icon:$PSScriptRoot\agenticPower.ico",
@@ -50,6 +92,7 @@ try {
         '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Core.dll', '/reference:Microsoft.CSharp.dll',
         '/reference:System.Web.Extensions.dll', (Join-Path $PSScriptRoot 'Installer.cs'),
         (Join-Path $PSScriptRoot 'DesktopUpdate.cs'))
+    foreach ($resource in $runtimeResource) { $arguments += $resource }  # one argument per resource
     & (Join-Path $framework 'csc.exe') $arguments
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
     Copy-Item -LiteralPath $payloadPath -Destination (Join-Path $outputDirectory 'agenticPower-update.zip')

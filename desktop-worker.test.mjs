@@ -272,3 +272,56 @@ test('auto-fix: a step left running by a crashed worker of ours is reset; NODE_O
   assert.ok(f.state().tasks.every(t=>t.status==='done'));
  }finally{f.cleanup();}
 });
+
+test('auto-fix: QA blocked by "no browser" is retried with real browser evidence from the desktop',async()=>{
+ const f=fixture(),events=[];let prompt='',checks=0;
+ try{
+  const brief=JSON.parse(fs.readFileSync(path.join(f.job,'brief.json'),'utf8'));brief.homepage_scope='preserve';brief.writing_voice='standard';fs.writeFileSync(path.join(f.job,'brief.json'),JSON.stringify(brief));
+  const state=f.state();state.tasks[0].agent='qa-agent';state.tasks[0].status='failed';state.tasks[0].attempts=1;
+  state.tasks[0].failure='Required rendered homepage desktop/mobile inspection remain unverified. Confirmed no browser binary or Playwright/Puppeteer package is installed.';
+  fs.writeFileSync(path.join(f.job,'state.json'),JSON.stringify(state));
+  const inner=fakeEngine(f);
+  const browserCheck=async()=>{checks++;return {site_dir:'site',browser:{name:'Microsoft Edge',version:'1'},problems:[]};};
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),browserCheck,launch:(...a)=>{const child=inner(...a);child.stdin.on('data',d=>prompt+=d);return child;}});
+  assert.ok(checks>=1,'the desktop ran the browser check before QA');
+  assert.match(prompt,/REAL BROWSER EVIDENCE/);assert.match(prompt,/never a reason to fail/);
+  assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.ok(events.some(e=>/had no browser in its sandbox/.test(e.message)));
+ }finally{f.cleanup();}
+});
+test('auto-fix never completes a step the agent failed on purpose',async()=>{
+ const f=fixture(),events=[];
+ try{
+  const launch=(engine,args)=>{
+   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();
+   child.stdin.on('finish',()=>setImmediate(()=>{
+    const task=f.state().tasks.find(t=>t.status==='running');
+    fs.writeFileSync(path.join(f.job,task.artifact),JSON.stringify({stage_id:task.id,agent:task.agent,summary:'x',handoff:'x',decisions:[],assumptions:[],sources:[],outputs:[],checks:[],limitations:[]}));
+    spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),'fail','--job',f.job,'--agent',task.agent,'--reason','The brief has no domain; ask the owner which domain to use.'],{encoding:'utf8'});
+    child.emit('close',0);
+   }));return child;
+  };
+  await assert.rejects(runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch}),/no domain/);
+  assert.equal(f.state().tasks[0].status,'failed');
+  assert.ok(!events.some(e=>/Auto-fix could not complete|desktop verified and completed/.test(e.message)));
+ }finally{f.cleanup();}
+});
+test('auto-fix: a step that needs a package gets it installed by the desktop and runs again',async()=>{
+ const f=fixture(),events=[];let calls=0,installs=0;
+ try{
+  const ok=fakeEngine(f);
+  const needsInstall=(engine,args)=>{
+   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();
+   child.stdin.on('finish',()=>setImmediate(()=>{
+    const task=f.state().tasks.find(t=>t.status==='running');
+    fs.writeFileSync(path.join(f.job,'artifacts','install-request.json'),JSON.stringify({directory:'site',packages:['vite@5']}));
+    spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),'fail','--job',f.job,'--agent',task.agent,'--reason','needs install: vite@5'],{encoding:'utf8'});
+    child.emit('close',0);
+   }));return child;
+  };
+  const install=job=>{if(fs.existsSync(path.join(job,'artifacts','install-request.json'))){installs++;fs.rmSync(path.join(job,'artifacts','install-request.json'));return [{ok:true,directory:'site',packages:['vite@5'],output:''}];}return [];};
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),install,launch:(...a)=>(++calls===1?needsInstall:ok)(...a)});
+  assert.equal(installs,1);assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.ok(events.some(e=>/Installed what the AI asked for/.test(e.message)));
+ }finally{f.cleanup();}
+});

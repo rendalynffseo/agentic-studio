@@ -146,17 +146,22 @@ internal static class Installer
                 }
                 else
                 {
-                    long installed = IsInstalled(destination) ? DesktopUpdate.InstalledVersion(destination) : 0;
-                    if (version < installed)
-                        throw new SetupException("A newer agenticPower (build " + installed + ") is already installed, so nothing was changed. Open it from Start or your desktop.");
-                    progress(55, "Updating files. Your websites and tasks are kept…");
+                    // Always continue over an existing install (older, same or newer build). Only program files are
+                    // replaced; jobs, sites, settings and sign-ins are never touched. A failed copy is rolled back.
+                    int jobsBefore = CountFolders(Path.Combine(destination, "jobs")), sitesBefore = CountFolders(Path.Combine(destination, "sites"));
+                    progress(55, "Updating program files. Your websites, tasks and settings are kept…");
                     using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
-                        DesktopUpdate.Apply(destination, payload, version, reinstall: true);
+                        DesktopUpdate.Apply(destination, payload, version, reinstall: true, force: true);
+                    if (CountFolders(Path.Combine(destination, "jobs")) < jobsBefore || CountFolders(Path.Combine(destination, "sites")) < sitesBefore)
+                        throw new SetupException("Setup stopped because some websites or tasks looked missing after the update. Nothing was deleted on purpose; check " + destination + ".");
+                    Log("Kept " + jobsBefore + " tasks and " + sitesBefore + " website folders");
                 }
 
+                InstallRuntime(destination, progress);
                 progress(75, "Installing the launcher and uninstaller…");
                 InstallLauncher(destination);
-                progress(85, "Creating shortcuts…");
+                InstallDependencies(destination, progress);
+                progress(93, "Creating shortcuts…");
                 CreateShortcut(Environment.SpecialFolder.Programs, destination);
                 if (desktopShortcut) CreateShortcut(Environment.SpecialFolder.DesktopDirectory, destination);
                 progress(92, "Adding agenticPower to Windows Installed apps…");
@@ -169,6 +174,169 @@ internal static class Installer
             {
                 if (owned) gate.ReleaseMutex();
                 try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+            }
+        }
+    }
+
+    // xz-compressed runtime, unpacked with Windows' built-in tar. Returns false when this installer has no xz runtime.
+    // If this Windows cannot unpack it, Setup continues and the app downloads Node.js and Codex on first launch.
+    private static bool InstallRuntimeXz(string destination, Action<int, string> progress)
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using (Stream stream = assembly.GetManifestResourceStream("runtime.tar.xz"))
+        {
+            if (stream == null) return false;
+            string bundled = BundledRuntimeVersions();
+            string runtime = Path.Combine(destination, "runtime");
+            string installed = Path.Combine(runtime, "versions.json");
+            if (bundled != null && File.Exists(installed) && File.ReadAllText(installed) == bundled && File.Exists(Path.Combine(runtime, "node", "node.exe")))
+                return true;
+            string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+            string archive = Path.Combine(Path.GetTempPath(), "agenticPower-runtime-" + Guid.NewGuid().ToString("N") + ".tar.xz");
+            string staging = Path.Combine(destination, "runtime-new-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                progress(58, "Unpacking the built-in Node.js and AI engine…");
+                using (var file = File.Create(archive)) stream.CopyTo(file);
+                Directory.CreateDirectory(staging);
+                if (!File.Exists(tar)) { Log("tar.exe not found; the app will download its tools on first launch"); return true; }
+                using (var process = Process.Start(new ProcessStartInfo(tar, "-xf \"" + archive + "\" -C \"" + staging + "\"") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true }))
+                {
+                    var errors = process.StandardError.ReadToEndAsync();
+                    process.StandardOutput.ReadToEnd();
+                    if (!process.WaitForExit(15 * 60 * 1000)) { try { process.Kill(); } catch { } Log("Unpacking the runtime timed out"); return true; }
+                    if (process.ExitCode != 0 || !File.Exists(Path.Combine(staging, "node", "node.exe")))
+                    {
+                        Log("This Windows could not unpack the built-in runtime (" + errors.Result.Trim() + "); the app will download its tools on first launch");
+                        return true;
+                    }
+                }
+                progress(74, "Built-in Node.js and AI engine unpacked.");
+                if (Directory.Exists(runtime))
+                {
+                    string old = Path.Combine(destination, "runtime-old-" + Guid.NewGuid().ToString("N"));
+                    try { Directory.Move(runtime, old); }
+                    catch (Exception error) { Log("Runtime in use, kept the old one: " + error.Message); return true; }
+                    try { Directory.Delete(old, true); } catch { }
+                }
+                Directory.Move(staging, runtime);
+                return true;
+            }
+            finally
+            {
+                try { if (File.Exists(archive)) File.Delete(archive); } catch { }
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+            }
+        }
+    }
+
+    // Problems from the last dependency step (shown when Setup finishes; the app retries them when it opens).
+    internal static readonly List<string> DependencyProblems = new List<string>();
+
+    // Before the app runs for the first time, install everything it needs that is not built in
+    // (Vercel publishing tool; Node.js/Codex if the built-in copy could not be unpacked; a browser if none exists).
+    private static void InstallDependencies(string destination, Action<int, string> progress)
+    {
+        DependencyProblems.Clear();
+        progress(78, "Installing what agenticPower needs…");
+        try
+        {
+            using (var process = Process.Start(new ProcessStartInfo(Path.Combine(destination, Executable), "--install-dependencies") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = destination }))
+            {
+                process.ErrorDataReceived += delegate { };
+                process.BeginErrorReadLine();
+                string line;
+                int step = 0;
+                while ((line = process.StandardOutput.ReadLine()) != null)
+                {
+                    line = line.Trim();
+                    if (line.StartsWith("STEP ")) progress(Math.Min(91, 79 + (++step)), line.Substring(5));
+                    else if (line.StartsWith("OK ")) progress(Math.Min(91, 79 + step), "✔ " + line.Substring(3));
+                    else if (line.StartsWith("FAIL ")) DependencyProblems.Add(line.Substring(5));
+                }
+                if (!process.WaitForExit(30 * 60 * 1000)) { try { process.Kill(); } catch { } DependencyProblems.Add("Installing the tools took too long."); }
+            }
+        }
+        catch (Exception error) { DependencyProblems.Add("Could not run the tool installer: " + error.Message); }
+        foreach (string problem in DependencyProblems) Log("Dependency: " + problem);
+    }
+
+    private static int CountFolders(string dir)
+    {
+        try { return Directory.Exists(dir) ? Directory.GetDirectories(dir).Length : 0; } catch { return 0; }
+    }
+
+    // Versions of the Node.js and Codex AI engine carried inside this installer (null when it carries none).
+    internal static string BundledRuntimeVersions()
+    {
+        using (Stream versions = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime-versions.json"))
+            if (versions != null) using (var reader = new StreamReader(versions)) return reader.ReadToEnd();
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime.zip"))
+        {
+            if (stream == null) return null;
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                var entry = archive.GetEntry("versions.json");
+                if (entry == null) return null;
+                using (var reader = new StreamReader(entry.Open())) return reader.ReadToEnd();
+            }
+        }
+    }
+
+    // Unpacks the built-in runtime into <app>\runtime (node\ and codex\). Skipped when the same versions are installed.
+    private static void InstallRuntime(string destination, Action<int, string> progress)
+    {
+        if (InstallRuntimeXz(destination, progress)) return;
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime.zip"))
+        {
+            if (stream == null) return;
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                var versions = archive.GetEntry("versions.json");
+                string bundled;
+                using (var reader = new StreamReader(versions.Open())) bundled = reader.ReadToEnd();
+                string runtime = Path.Combine(destination, "runtime");
+                string installed = Path.Combine(runtime, "versions.json");
+                if (File.Exists(installed) && File.ReadAllText(installed) == bundled && File.Exists(Path.Combine(runtime, "node", "node.exe")))
+                    return;
+                string staging = Path.Combine(destination, "runtime-new-" + Guid.NewGuid().ToString("N"));
+                string root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
+                try
+                {
+                    int done = 0, total = archive.Entries.Count;
+                    foreach (var entry in archive.Entries)
+                    {
+                        string target = Path.GetFullPath(Path.Combine(staging, entry.FullName));
+                        if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Unexpected file in the built-in runtime: " + entry.FullName);
+                        if (entry.FullName.EndsWith("/")) { Directory.CreateDirectory(target); continue; }
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        entry.ExtractToFile(target, true);
+                        if (++done % 40 == 0)
+                            progress(58 + 16 * done / total, "Installing the built-in Node.js and AI engine… " + (100 * done / total) + "%");
+                    }
+                    if (Directory.Exists(runtime))
+                    {
+                        string old = Path.Combine(destination, "runtime-old-" + Guid.NewGuid().ToString("N"));
+                        try { Directory.Move(runtime, old); }
+                        catch (Exception error)
+                        {
+                            // Something is still using the old runtime; keep it and try again next install.
+                            Log("Runtime in use, kept the old one: " + error.Message);
+                            return;
+                        }
+                        try { Directory.Delete(old, true); } catch { }
+                    }
+                    Directory.Move(staging, runtime);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                    try { foreach (string old in Directory.GetDirectories(destination, "runtime-old-*")) Directory.Delete(old, true); } catch { }
+                }
             }
         }
     }
@@ -677,8 +845,8 @@ internal sealed class SetupWindow : Form
         Look.Header(this, "agenticPower", "Build and publish SEO websites with AI · build " + version);
 
         string intro = update
-            ? (installed > 0 ? "agenticPower build " + installed + " is installed. " : "agenticPower is installed. ") +
-              "Setup will update it. Your websites, tasks and sign-ins are kept."
+            ? (installed > 0 ? "agenticPower build " + installed + " is already installed. " : "agenticPower is already installed. ") +
+              "Setup continues over it and keeps your websites, tasks, settings and sign-ins."
             : "Setup installs agenticPower for your Windows account. No administrator rights are needed.";
         Look.Label(this, intro, 24, 88, 512, 42, Look.Text);
         Look.Label(this, "Install location", 24, 134, 200, 20, Look.Muted, 9f);
@@ -691,7 +859,7 @@ internal sealed class SetupWindow : Form
         desktop = Look.Check(this, "Create a desktop shortcut", 24, 194, 500, true);
         open = Look.Check(this, "Open agenticPower when Setup finishes", 24, 222, 500, true);
 
-        var needs = new Panel { Location = new Point(24, 260), Size = new Size(512, 80), BackColor = Look.Panel };
+        var needs = new Panel { Location = new Point(24, 260), Size = new Size(512, 100), BackColor = Look.Panel };
         Controls.Add(needs);
         Look.Label(needs, "What agenticPower needs", 12, 8, 300, 20, Look.Muted, 9f, true);
         nodeStatus = Look.Label(needs, "⏳  Checking for Node.js…", 12, 30, 330, 20, Look.Muted, 9.5f);
@@ -700,10 +868,11 @@ internal sealed class SetupWindow : Form
         nodeLink.LinkClicked += delegate { try { Process.Start("https://nodejs.org/en/download"); } catch { } };
         needs.Controls.Add(nodeLink);
         codexStatus = Look.Label(needs, "⏳  Checking for the Codex AI engine…", 12, 52, 490, 20, Look.Muted, 9.5f);
+        Look.Label(needs, "✔  Vercel publishing tool and website checks are set up during install", 12, 74, 490, 20, Look.Good, 9.5f);
 
-        bar = new ProgressBar { Location = new Point(24, 356), Size = new Size(512, 10), Visible = false, Style = ProgressBarStyle.Continuous };
+        bar = new ProgressBar { Location = new Point(24, 370), Size = new Size(512, 10), Visible = false, Style = ProgressBarStyle.Continuous };
         Controls.Add(bar);
-        status = Look.Label(this, "", 24, 372, 512, 40, Look.Muted, 9.5f);
+        status = Look.Label(this, "", 24, 382, 512, 34, Look.Muted, 9.5f);
 
         install = Look.Button(this, update ? "Update" : "Install", 336, 418, 200, true);
         cancel = Look.Button(this, "Cancel", 224, 418, 100, false);
@@ -718,6 +887,16 @@ internal sealed class SetupWindow : Form
 
     private void CheckRequirements()
     {
+        string bundled = null;
+        try { bundled = Installer.BundledRuntimeVersions(); } catch { }
+        if (bundled != null)
+        {
+            var versions = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(bundled);
+            Func<string, string> get = key => versions.ContainsKey(key) && versions[key] != null ? versions[key].ToString() : "";
+            nodeStatus.Text = "✔  Node.js " + get("node") + " is built in"; nodeStatus.ForeColor = Look.Good;
+            codexStatus.Text = "✔  Codex AI engine is built in (" + get("codex").Replace("codex-cli", "version").Trim() + "). Sign in once in the app."; codexStatus.ForeColor = Look.Good;
+            return;
+        }
         Task.Run(() =>
         {
             string node = Run("node", "--version");
@@ -730,9 +909,9 @@ internal sealed class SetupWindow : Form
                     if (major >= 18) { nodeStatus.Text = "✔  Node.js " + node.Trim() + " found"; nodeStatus.ForeColor = Look.Good; }
                     else { nodeStatus.Text = "⚠  Node.js " + node.Trim() + " is too old (need 18 or newer)"; nodeStatus.ForeColor = Look.Warn; nodeLink.Visible = true; }
                 }
-                else { nodeStatus.Text = "⚠  Node.js not found. Install it to build websites."; nodeStatus.ForeColor = Look.Warn; nodeLink.Visible = true; }
+                else { nodeStatus.Text = "ⓘ  Node.js not found. agenticPower installs it automatically when it opens."; nodeStatus.ForeColor = Look.Muted; }
                 if (codex) { codexStatus.Text = "✔  Codex AI engine found. Sign in from AI worker > Sign in."; codexStatus.ForeColor = Look.Good; }
-                else { codexStatus.Text = "ⓘ  Codex AI engine not found yet. You can install and sign in later in the app."; codexStatus.ForeColor = Look.Muted; }
+                else { codexStatus.Text = "ⓘ  Codex AI engine not found. agenticPower installs it automatically; then sign in once."; codexStatus.ForeColor = Look.Muted; }
             });
         });
     }
@@ -808,8 +987,17 @@ internal sealed class SetupWindow : Form
     {
         busy = false; finished = true;
         bar.Value = 100;
-        status.ForeColor = Look.Good;
-        status.Text = "✔  agenticPower is installed. Open it from Start or your desktop. To remove it later, use Windows Settings > Apps > Installed apps.";
+        if (Installer.DependencyProblems.Count == 0)
+        {
+            status.ForeColor = Look.Good;
+            status.Text = "✔  agenticPower and everything it needs are installed. Sign in to your AI account once when the app opens.";
+        }
+        else
+        {
+            status.ForeColor = Look.Warn;
+            status.Text = "agenticPower is installed, but " + Installer.DependencyProblems.Count + " tool(s) could not be installed (" +
+                Installer.DependencyProblems[0] + "). Check the internet connection; the app tries again when it opens.";
+        }
         install.Text = open.Checked ? "Open agenticPower" : "Finish";
         install.Enabled = true;
         cancel.Visible = false;

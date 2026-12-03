@@ -10,7 +10,9 @@ $references = @(
     (Join-Path $framework 'WPF\PresentationCore.dll'),
     (Join-Path $framework 'WPF\WindowsBase.dll'),
     (Join-Path $framework 'System.Xaml.dll'),
-    (Join-Path $framework 'System.Web.Extensions.dll')
+    (Join-Path $framework 'System.Web.Extensions.dll'),
+    (Join-Path $framework 'System.IO.Compression.dll'),
+    (Join-Path $framework 'System.IO.Compression.FileSystem.dll')
 )
 $arguments = @('/nologo', '/target:winexe', '/optimize+', '/utf8output', ('/out:' + (Join-Path $projectRoot $OutputName)), "/win32icon:$icon")
 foreach ($reference in $references) { $arguments += '/reference:' + $reference }
@@ -25,6 +27,7 @@ $arguments += (Join-Path $PSScriptRoot 'WebsiteCopy.cs')
 $arguments += (Join-Path $PSScriptRoot 'ThemeWindow.cs')
 $arguments += (Join-Path $PSScriptRoot 'SchemaTools.cs')
 $arguments += (Join-Path $PSScriptRoot 'WidgetGallery.cs')
+$arguments += (Join-Path $PSScriptRoot 'Prerequisites.cs')
 $arguments += (Join-Path $PSScriptRoot 'GuildMap.cs')
 & $compiler $arguments
 if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed.' }

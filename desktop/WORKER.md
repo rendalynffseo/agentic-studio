@@ -32,3 +32,18 @@ The desktop worker fixes common technical problems without asking the owner:
 - **Finishing saved handoffs.** If the agent saved its handoff file but could not run `workflow complete` itself, the desktop claims/completes the step and runs the same validation as always. A missing or invalid handoff is never accepted.
 - **Automatic retries.** A step that fails for a technical reason (EPERM/EACCES, network, rate limits, timeouts, engine exit, no handoff) is retried up to 2 times in the same run. A temporary AI-service error waits 30 seconds and retries the session once. Real blockers (missing information, rejected evidence) still stop and ask the owner.
 - **Crashed worker recovery.** A step left `running` by a previous desktop worker whose process is gone is reset and run again. Steps running in another live worker are never taken over.
+
+## Automatic installs
+
+agenticPower installs what it needs, without administrator rights:
+
+- **Node.js**: when it is missing or older than 18, the app downloads the current LTS from nodejs.org, checks its SHA-256 against the official list, and unpacks it into `runtime/node`. That folder is put first on PATH for the app, the workers and the AI engine.
+- **Codex AI engine**: when it is missing, the app installs `@openai/codex` with npm into `runtime/codex`. The owner still signs in once.
+- **Browser**: if neither Microsoft Edge nor Google Chrome exists, Google Chrome is installed for the current user with winget.
+- **Website packages**: the AI sandbox has no internet. Packages listed in a site's `package.json` are installed by the desktop before each step. The AI can also ask for packages in `artifacts/install-request.json` (`{"directory":"site","packages":["name@version"],"reason":"…"}`) and end with `workflow fail --reason "needs install: …"`. The desktop installs them and runs the step again. Only plain registry names are accepted (no URLs, git, file or path specs), at most 15 at a time, only into a folder inside the task, with install scripts disabled. Results go to `artifacts/install-result.json`.
+
+The checks run when the app opens; a small window appears only if something is missing. Setup → "Install automatically" runs them on demand.
+
+## Built-in runtime
+
+The installer carries Node.js (official LTS, SHA-256 checked) and the Codex AI engine, so a new PC needs no downloads. Setup unpacks them into `runtime/node` and `runtime/codex`, and skips that step when the same versions are already installed. The app uses the built-in copies first. App auto-updates do not include the runtime, so they stay small; run a newer installer to update Node.js or Codex. The build prepares the runtime with `desktop/fetch-runtime.ps1`, cached outside synced folders in `%LOCALAPPDATA%\agenticPower-build\runtime-cache` (`-Refresh` downloads the newest versions). `build-installer.ps1 -NoRuntime` makes a small installer without it.

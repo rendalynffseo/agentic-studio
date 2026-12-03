@@ -257,8 +257,8 @@ namespace AgenticStudio {
                 }
                 string scope=team.Text.Trim();
                 if(scope!=""&&!SafeIdentifier(scope)) throw new InvalidOperationException("Enter a valid Vercel team slug.");
-                string command="project ls --json --limit 100"+(scope==""?"":" --scope "+scope);
-                var list=await Task.Run(()=>Run(command,null,30000));
+                string scopeArg=scope==""?"":" --scope "+scope;
+                var list=await Task.Run(()=>RunCompatible(new[]{"project ls --json --limit 100","project ls --json","project ls --format json"},scopeArg,30000));
                 var available=ReadProjects(list,out loadedScope);
                 projects.ItemsSource=available;
                 projects.SelectedItem=available.FirstOrDefault(project=>String.Equals(project.Name,suggested,StringComparison.OrdinalIgnoreCase));
@@ -432,7 +432,10 @@ namespace AgenticStudio {
         }
 
         static List<Project> ReadProjects(string output,out string scope) {
-            var data=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(output);
+            // Some Vercel versions print notices around the JSON; read only the JSON object.
+            int start=(output??"").IndexOf('{'),end=(output??"").LastIndexOf('}');
+            if(start<0||end<=start)throw new InvalidOperationException("Vercel did not return the project list. Close this window and reopen agenticPower to refresh the Vercel tool, then try again.");
+            var data=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(output.Substring(start,end-start+1));
             scope=Data.Get(data,"contextName");
             if(!SafeIdentifier(scope))throw new InvalidOperationException("Vercel did not identify the project team.");
             string teamScope=scope;
@@ -452,6 +455,19 @@ namespace AgenticStudio {
                     return url.GetLeftPart(UriPartial.Authority);
             }
             throw new InvalidOperationException("Vercel did not send back the website link, so Agentic cannot confirm the publish. Open vercel.com → your project → Deployments to see whether it finished, then try again.");
+        }
+
+        // Vercel CLI versions differ in the options they accept. Try the preferred form first, then simpler ones.
+        static string RunCompatible(string[] commands,string suffix,int timeout) {
+            Exception last=null;
+            foreach(string command in commands) {
+                try { return Run(command+suffix,null,timeout); }
+                catch(Exception error) {
+                    last=error;
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(error.Message,"unknown or unexpected option|unknown option|unexpected argument|invalid option",System.Text.RegularExpressions.RegexOptions.IgnoreCase))throw;
+                }
+            }
+            throw new InvalidOperationException("This PC's Vercel tool is too old for Agentic. Close this window and reopen agenticPower; it installs a current Vercel tool automatically. ("+last.Message+")");
         }
 
         static string Run(string command,string directory,int timeout) {
@@ -499,6 +515,8 @@ namespace AgenticStudio {
         internal static string SelfCheck() {
             string scope;
             var projects=ReadProjects("{\"contextName\":\"existing-team\",\"projects\":[{\"name\":\"example\",\"id\":\"prj_Example\"},{\"name\":\"invalid\",\"id\":\"prj_x&exit\"}]}",out scope);
+            var noisy=ReadProjects("Vercel CLI 39.1.0\n> Fetching projects\n{\"contextName\":\"old-cli\",\"projects\":[{\"name\":\"site\",\"id\":\"prj_Site\"}]}\n",out scope);
+            if(noisy.Count!=1||scope!="old-cli")throw new Exception("Project list with notices around the JSON was not read.");
             var empty=ReadProjects("{\"contextName\":\"new-team\",\"projects\":[]}",out scope);
             if(empty.Count!=0||scope!="new-team"||ProjectSlug(" MagicJili & Blog ")!="magicjili-blog")
                 throw new Exception("New project name or Vercel team detection failed.");
