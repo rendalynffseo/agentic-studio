@@ -23,3 +23,12 @@ Diagnostics: `node scripts/desktop-worker.mjs doctor`. Automated runtime tests a
 
 - **Fast mode** (default for new websites, see "Fast mode" in the website form): the worker runs each phase (Plan, Write, Build, Check, Release) in one AI session instead of starting a new session for every step. Every step is still claimed, saved and validated separately. Simple phases use lower reasoning effort. Untick it for the slower, thorough mode.
 - **Up to 3 websites at once:** open the AI worker for each website (select the website, then AI worker) and start it. Each website has its own lock (`worker.lock` in its task folder), and a fourth worker waits until one finishes.
+
+## Self-repair (auto-fix)
+
+The desktop worker fixes common technical problems without asking the owner:
+
+- **Sandbox-safe Node.** Codex is launched with `NODE_OPTIONS=--preserve-symlinks --preserve-symlinks-main` (existing options are kept), so `node workflow.mjs` inside the agent sandbox does not scan the user folder. This avoids `EPERM: operation not permitted, lstat 'C:\Users\<name>'` on some PCs.
+- **Finishing saved handoffs.** If the agent saved its handoff file but could not run `workflow complete` itself, the desktop claims/completes the step and runs the same validation as always. A missing or invalid handoff is never accepted.
+- **Automatic retries.** A step that fails for a technical reason (EPERM/EACCES, network, rate limits, timeouts, engine exit, no handoff) is retried up to 2 times in the same run. A temporary AI-service error waits 30 seconds and retries the session once. Real blockers (missing information, rejected evidence) still stop and ask the owner.
+- **Crashed worker recovery.** A step left `running` by a previous desktop worker whose process is gone is reset and run again. Steps running in another live worker are never taken over.

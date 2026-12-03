@@ -1,15 +1,29 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
-using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
+// agenticPower Setup: per-user install (no admin), registered in Windows "Installed apps" with a real
+// uninstaller. The same exe is copied into the install folder as agenticPower.exe and acts as the launcher
+// (--launch) and the uninstaller (--uninstall).
 internal static class Installer
 {
-    private const string Executable = "Agentic Studio.exe";
-    private const string Launcher = "agenticPower.exe";
+    internal const string Executable = "Agentic Studio.exe";
+    internal const string Launcher = "agenticPower.exe";
+    internal const string AppName = "agenticPower";
+    // Test mode (AGENTIC_INSTALL_DIR set): separate folder, registry entry and lock; no shortcuts.
+    internal static readonly string TestDirectory = Environment.GetEnvironmentVariable("AGENTIC_INSTALL_DIR");
+    internal static bool TestMode { get { return !String.IsNullOrEmpty(TestDirectory); } }
+    private static string UninstallKey { get { return @"Software\Microsoft\Windows\CurrentVersion\Uninstall\agenticPower" + (TestMode ? "-test" : ""); } }
+    internal static readonly string LogFile = Path.Combine(Path.GetTempPath(), "agenticPower-setup.log");
 
     [STAThread]
     private static int Main(string[] args)
@@ -34,58 +48,375 @@ internal static class Installer
             }
         }
 
-        string programs = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
-        string destination = Path.Combine(programs, "agenticPower");
+        string destination = DefaultDestination();
         if (args.Length == 1 && args[0] == "--launch")
             return Launch(destination);
-        bool installAndOpen = args.Length == 1 && args[0] == "--install-and-open";
 
-        string staging = Path.Combine(programs, "agenticPower-setup-" + Guid.NewGuid().ToString("N"));
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        bool quiet = Array.IndexOf(args, "--quiet") >= 0;
         try
         {
-            string prompt = "Install agenticPower for your Windows account?\n\n" + destination +
-                "\n\nInstall Node.js 18 or newer and add it to PATH to use the workflow. " +
-                "To run AI workers, install Codex CLI and sign in on this PC.";
-            if (!installAndOpen && MessageBox.Show(prompt, "agenticPower Setup", MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Question) != DialogResult.OK)
-                return 0;
-
-            if (!Directory.Exists(destination))
+            if (args.Length >= 1 && args[0] == "--uninstall")
+                return StartUninstall(destination, quiet);
+            if (args.Length >= 2 && args[0] == "--uninstall-from")
+                return RunUninstall(args[1], quiet);
+            if (args.Length == 1 && args[0] == "--install-quiet")
             {
-                Extract(staging);
-                Directory.Move(staging, destination);
-            }
-            else
-            {
-                Reinstall(destination, staging);
-            }
-            string launcher = Path.Combine(destination, Launcher);
-            if (!File.Exists(launcher))
-                File.Copy(Assembly.GetExecutingAssembly().Location, launcher);
-            CreateShortcut(Environment.SpecialFolder.Programs, destination);
-            CreateShortcut(Environment.SpecialFolder.DesktopDirectory, destination);
-            if (installAndOpen)
-            {
-                Process.Start(new ProcessStartInfo(Path.Combine(destination, Executable)) {
-                    WorkingDirectory = destination
-                });
+                Install(destination, true, null);
                 return 0;
             }
-            MessageBox.Show("Open agenticPower from Start or your desktop.", "Installation complete",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return 0;
+            if (args.Length == 1 && args[0] == "--install-and-open")
+            {
+                Install(destination, true, null);
+                OpenApp(destination);
+                return 0;
+            }
+            var window = new SetupWindow(destination);
+            Application.Run(window);
+            return window.ExitCode;
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "agenticPower Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Log(error);
+            if (!quiet)
+                Dialog.Show(null, Friendly(error), "agenticPower Setup", true, "OK");
             return 1;
         }
-        finally
+    }
+
+    internal static string DefaultDestination()
+    {
+        if (TestMode) return Path.GetFullPath(TestDirectory);
+        string programs = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+        return Path.Combine(programs, AppName);
+    }
+
+    // ---------- install ----------
+
+    internal static long PackagedVersion()
+    {
+        using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+        using (var archive = new ZipArchive(payload, ZipArchiveMode.Read))
         {
-            if (Directory.Exists(staging))
-                Directory.Delete(staging, true);
+            var entry = archive.GetEntry("desktop/release-version.txt");
+            if (entry == null) return 0;
+            using (var reader = new StreamReader(entry.Open()))
+            {
+                long version;
+                return Int64.TryParse(reader.ReadToEnd().Trim(), out version) ? version : 0;
+            }
         }
+    }
+
+    internal static bool IsInstalled(string destination)
+    {
+        return File.Exists(Path.Combine(destination, Executable));
+    }
+
+    internal static void Install(string destination, bool desktopShortcut, Action<int, string> progress)
+    {
+        if (progress == null) progress = delegate { };
+        string programs = Path.GetDirectoryName(destination);
+        Directory.CreateDirectory(programs);
+        string staging = Path.Combine(programs, "agenticPower-setup-" + Guid.NewGuid().ToString("N"));
+        using (var gate = InstallationGate())
+        {
+            bool owned = false;
+            try
+            {
+                try { owned = gate.WaitOne(TimeSpan.FromSeconds(5)); }
+                catch (AbandonedMutexException) { owned = true; }
+                if (!owned)
+                    throw new SetupException("agenticPower is still open or updating. Close it, then select Install again.");
+                progress(8, "Checking that agenticPower is closed…");
+                if (WorkerRunning(destination))
+                    throw new SetupException("An AI worker is still building a website. Open agenticPower and stop it (or let it finish), then run Setup again.");
+                if (IsAppRunning(destination))
+                    throw new SetupException("agenticPower is open. Close it, then select Install again.");
+
+                progress(15, "Unpacking files…");
+                Extract(staging);
+                long version = DesktopUpdate.InstalledVersion(staging);
+                if (!Directory.Exists(destination))
+                {
+                    progress(55, "Copying files…");
+                    Directory.Move(staging, destination);
+                }
+                else
+                {
+                    long installed = IsInstalled(destination) ? DesktopUpdate.InstalledVersion(destination) : 0;
+                    if (version < installed)
+                        throw new SetupException("A newer agenticPower (build " + installed + ") is already installed, so nothing was changed. Open it from Start or your desktop.");
+                    progress(55, "Updating files. Your websites and tasks are kept…");
+                    using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                        DesktopUpdate.Apply(destination, payload, version, reinstall: true);
+                }
+
+                progress(75, "Installing the launcher and uninstaller…");
+                InstallLauncher(destination);
+                progress(85, "Creating shortcuts…");
+                CreateShortcut(Environment.SpecialFolder.Programs, destination);
+                if (desktopShortcut) CreateShortcut(Environment.SpecialFolder.DesktopDirectory, destination);
+                progress(92, "Adding agenticPower to Windows Installed apps…");
+                Register(destination, version);
+                CleanupOldCopies(destination);
+                progress(100, "agenticPower is installed.");
+                Log("Installed build " + version + " to " + destination);
+            }
+            finally
+            {
+                if (owned) gate.ReleaseMutex();
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+            }
+        }
+    }
+
+    // The launcher is the same exe as Setup. It is replaced on every install so new features (like the
+    // uninstaller) reach existing installs. A running copy is renamed out of the way first.
+    private static void InstallLauncher(string destination)
+    {
+        string self = Assembly.GetExecutingAssembly().Location;
+        string launcher = Path.Combine(destination, Launcher);
+        if (String.Equals(Path.GetFullPath(self), Path.GetFullPath(launcher), StringComparison.OrdinalIgnoreCase))
+            return;
+        if (File.Exists(launcher))
+        {
+            try { File.Delete(launcher); }
+            catch (Exception)
+            {
+                File.Move(launcher, Path.Combine(destination, "agenticPower.old-" + Guid.NewGuid().ToString("N") + ".exe"));
+            }
+        }
+        File.Copy(self, launcher);
+    }
+
+    private static void CleanupOldCopies(string destination)
+    {
+        try
+        {
+            foreach (string old in Directory.GetFiles(destination, "agenticPower.old-*.exe"))
+                try { File.Delete(old); } catch { }
+            var backups = Directory.GetFiles(destination, "studio-before-reinstall-*.exe")
+                .Concat(Directory.GetFiles(destination, "studio-previous-*.exe"))
+                .OrderByDescending(File.GetLastWriteTimeUtc).Skip(2);
+            foreach (string old in backups)
+                try { File.Delete(old); } catch { }
+        }
+        catch { }
+    }
+
+    internal static void Register(string destination, long version)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(UninstallKey))
+            {
+                string launcher = Path.Combine(destination, Launcher);
+                key.SetValue("DisplayName", AppName);
+                key.SetValue("DisplayVersion", "1.0." + version);
+                key.SetValue("Publisher", AppName);
+                key.SetValue("DisplayIcon", Path.Combine(destination, "desktop", "agenticPower.ico"));
+                key.SetValue("InstallLocation", destination);
+                key.SetValue("UninstallString", "\"" + launcher + "\" --uninstall");
+                key.SetValue("QuietUninstallString", "\"" + launcher + "\" --uninstall --quiet");
+                key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
+                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                key.SetValue("EstimatedSize", (int)Math.Min(Int32.MaxValue, ProgramSize(destination) / 1024), RegistryValueKind.DWord);
+            }
+        }
+        catch (Exception error) { Log(error); }
+    }
+
+    private static long ProgramSize(string destination)
+    {
+        long total = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories))
+                try { total += new FileInfo(file).Length; } catch { }
+        }
+        catch { }
+        return total;
+    }
+
+    internal static void OpenApp(string destination)
+    {
+        Process.Start(new ProcessStartInfo(Path.Combine(destination, Launcher), "--launch") {
+            WorkingDirectory = destination
+        });
+    }
+
+    // ---------- uninstall ----------
+
+    // Windows runs "agenticPower.exe --uninstall" from the install folder. A running exe cannot delete its own
+    // folder, so it copies itself to %TEMP% and lets that copy do the work.
+    private static int StartUninstall(string destination, bool quiet)
+    {
+        string self = Assembly.GetExecutingAssembly().Location;
+        string folder = Path.GetFullPath(destination).TrimEnd('\\') + "\\";
+        if (Path.GetFullPath(self).StartsWith(folder, StringComparison.OrdinalIgnoreCase))
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "agenticPower-uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
+            File.Copy(self, temp);
+            Process.Start(new ProcessStartInfo(temp, "--uninstall-from \"" + destination + "\"" + (quiet ? " --quiet" : "") + (DeleteAll ? " --delete-all" : "")) {
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetTempPath()
+            });
+            return 0;
+        }
+        return RunUninstall(destination, quiet);
+    }
+
+    // Quiet uninstall keeps websites and tasks unless --delete-all is given.
+    private static bool DeleteAll { get { return Array.IndexOf(Environment.GetCommandLineArgs(), "--delete-all") >= 0; } }
+
+    private static int RunUninstall(string destination, bool quiet)
+    {
+        try
+        {
+            if (quiet)
+            {
+                Uninstall(destination, !DeleteAll, null);
+                return 0;
+            }
+            var window = new UninstallWindow(destination);
+            Application.Run(window);
+            return window.ExitCode;
+        }
+        finally { DeleteSelfLater(); }
+    }
+
+    private static void DeleteSelfLater()
+    {
+        string self = Assembly.GetExecutingAssembly().Location;
+        if (!Path.GetFileName(self).StartsWith("agenticPower-uninstall-", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & del /f /q \"" + self + "\"") {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+        }
+        catch { }
+    }
+
+    // Returns the paths that could not be removed (usually files another program still has open).
+    internal static List<string> Uninstall(string destination, bool keepData, Action<int, string> progress)
+    {
+        if (progress == null) progress = delegate { };
+        var leftovers = new List<string>();
+        using (var gate = InstallationGate())
+        {
+            bool owned = false;
+            try
+            {
+                try { owned = gate.WaitOne(TimeSpan.FromSeconds(10)); }
+                catch (AbandonedMutexException) { owned = true; }
+                if (!owned || IsAppRunning(destination))
+                    throw new SetupException("agenticPower is open. Close it, then select Uninstall again.");
+                if (WorkerRunning(destination))
+                    throw new SetupException("An AI worker is still building a website. Open agenticPower and stop it (or let it finish), then uninstall.");
+
+                progress(10, "Removing shortcuts…");
+                if (!TestMode) foreach (var place in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.DesktopDirectory })
+                    try { File.Delete(Path.Combine(Environment.GetFolderPath(place), "agenticPower.lnk")); } catch { }
+
+                progress(25, "Removing agenticPower from Windows Installed apps…");
+                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch (Exception error) { Log(error); }
+
+                progress(40, "Removing program files…");
+                if (Directory.Exists(destination))
+                {
+                    foreach (string entry in Directory.GetFileSystemEntries(destination))
+                    {
+                        string name = Path.GetFileName(entry);
+                        if (keepData && (name.Equals("jobs", StringComparison.OrdinalIgnoreCase) || name.Equals("sites", StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        if (keepData && name.Equals("desktop", StringComparison.OrdinalIgnoreCase) && Directory.Exists(entry))
+                        {
+                            foreach (string file in Directory.GetFiles(entry))
+                                if (!file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) ForceDelete(file, leftovers);
+                            continue;
+                        }
+                        ForceDelete(entry, leftovers);
+                    }
+                    progress(80, "Cleaning up…");
+                    if (!keepData) ForceDelete(destination, leftovers);
+                }
+                if (!keepData && !TestMode)
+                {
+                    // Sign-ins and keys saved for this Windows user (Google, IndexNow) outside the program folder.
+                    string settings = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName);
+                    if (Directory.Exists(settings)) ForceDelete(settings, leftovers);
+                }
+                progress(100, "agenticPower was removed.");
+                Log("Uninstalled from " + destination + (keepData ? " (websites and tasks kept)" : " (everything removed)") +
+                    (leftovers.Count > 0 ? "; left: " + String.Join(", ", leftovers) : ""));
+            }
+            finally { if (owned) gate.ReleaseMutex(); }
+        }
+        return leftovers;
+    }
+
+    private static void ForceDelete(string target, List<string> leftovers)
+    {
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(target))
+                {
+                    foreach (string file in Directory.GetFiles(target, "*", SearchOption.AllDirectories))
+                        File.SetAttributes(file, FileAttributes.Normal);
+                    Directory.Delete(target, true);
+                }
+                else if (File.Exists(target))
+                {
+                    File.SetAttributes(target, FileAttributes.Normal);
+                    File.Delete(target);
+                }
+                return;
+            }
+            catch (Exception) { Thread.Sleep(300); }
+        }
+        if (File.Exists(target) || Directory.Exists(target)) leftovers.Add(target);
+    }
+
+    // ---------- shared helpers ----------
+
+    internal static void CloseApp(string destination, bool force)
+    {
+        foreach (Process app in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Executable)))
+        {
+            using (app)
+            {
+                try
+                {
+                    if (!String.Equals(app.MainModule.FileName, Path.Combine(destination, Executable), StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (force) app.Kill(); else app.CloseMainWindow();
+                    app.WaitForExit(8000);
+                }
+                catch { }
+            }
+        }
+    }
+
+    internal static string Friendly(Exception error)
+    {
+        if (error is SetupException) return error.Message;
+        if (error is UnauthorizedAccessException || error is IOException)
+            return "Windows would not let Setup change some files. Close agenticPower (and any window showing its folder), then try again.\n\nDetails: " + error.Message + "\nLog: " + LogFile;
+        return "Something went wrong: " + error.Message + "\n\nA log was saved to " + LogFile;
+    }
+
+    internal static void Log(object message)
+    {
+        try { File.AppendAllText(LogFile, DateTime.Now.ToString("s") + " " + message + Environment.NewLine); } catch { }
     }
 
     private static int Launch(string destination)
@@ -103,7 +434,10 @@ internal static class Installer
             {
                 if (!WorkerRunning(destination) &&
                     !IsAppRunning(destination))
+                {
                     DesktopUpdate.Check(destination);
+                    try { Register(destination, DesktopUpdate.InstalledVersion(destination)); } catch { }
+                }
                 using (var app = Process.Start(new ProcessStartInfo(Path.Combine(destination, Executable)) {
                     WorkingDirectory = destination
                 }))
@@ -112,6 +446,7 @@ internal static class Installer
             }
             catch (Exception error)
             {
+                Log(error);
                 MessageBox.Show(error.Message, "agenticPower", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
@@ -121,42 +456,14 @@ internal static class Installer
 
     private static Mutex InstallationGate()
     {
-        return new Mutex(false, @"Local\agenticPower-" +
+        return new Mutex(false, @"Local\agenticPower-" + (TestMode ? "test-" : "") +
             System.Security.Principal.WindowsIdentity.GetCurrent().User.Value);
     }
 
-    private static void Reinstall(string destination, string staging)
-    {
-        using (var gate = InstallationGate())
-        {
-            try
-            {
-                if (!gate.WaitOne(0))
-                    throw new IOException("Close agenticPower before reinstalling.");
-            }
-            catch (AbandonedMutexException) { }
-
-            try
-            {
-                if (IsAppRunning(destination) || WorkerRunning(destination))
-                    throw new IOException("Finish or stop the worker and close Agentic Studio before reinstalling.");
-
-                Extract(staging);
-                long version = DesktopUpdate.InstalledVersion(staging);
-                if (version < DesktopUpdate.InstalledVersion(destination))
-                    throw new IOException("This installer is older than the installed version.");
-
-                using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
-                    DesktopUpdate.Apply(destination, payload, version, reinstall: true);
-            }
-            finally { gate.ReleaseMutex(); }
-        }
-    }
-
     // An AI worker is building a website (old shared lock, or a per-website lock whose process is still alive).
-    private static bool WorkerRunning(string destination)
+    internal static bool WorkerRunning(string destination)
     {
-        var locks = new System.Collections.Generic.List<string> { Path.Combine(destination, "desktop", "worker-runtime.lock") };
+        var locks = new List<string> { Path.Combine(destination, "desktop", "worker-runtime.lock") };
         string jobs = Path.Combine(destination, "jobs");
         if (Directory.Exists(jobs)) foreach (string job in Directory.GetDirectories(jobs)) locks.Add(Path.Combine(job, "worker.lock"));
         foreach (string file in locks)
@@ -173,7 +480,7 @@ internal static class Installer
         return false;
     }
 
-    private static bool IsAppRunning(string destination)
+    internal static bool IsAppRunning(string destination)
     {
         foreach (Process app in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Executable)))
         {
@@ -202,6 +509,7 @@ internal static class Installer
 
     private static void CreateShortcut(Environment.SpecialFolder folder, string destination)
     {
+        if (TestMode) return;
         string location = Environment.GetFolderPath(folder);
         string path = Path.Combine(location, "agenticPower.lnk");
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
@@ -209,7 +517,415 @@ internal static class Installer
         shortcut.TargetPath = Path.Combine(destination, Launcher);
         shortcut.Arguments = "--launch";
         shortcut.WorkingDirectory = destination;
+        shortcut.Description = "Build and publish SEO websites with AI";
         shortcut.IconLocation = Path.Combine(destination, "desktop", "agenticPower.ico") + ",0";
         shortcut.Save();
+    }
+}
+
+internal sealed class SetupException : Exception
+{
+    public SetupException(string message) : base(message) { }
+}
+
+// ---------- look and feel (matches the app's dark theme) ----------
+
+internal static class Look
+{
+    public static readonly Color Back = Color.FromArgb(17, 19, 24);
+    public static readonly Color Panel = Color.FromArgb(27, 30, 38);
+    public static readonly Color Text = Color.FromArgb(225, 228, 235);
+    public static readonly Color Muted = Color.FromArgb(150, 156, 170);
+    public static readonly Color Accent = Color.FromArgb(245, 222, 179);
+    public static readonly Color Good = Color.FromArgb(120, 210, 150);
+    public static readonly Color Warn = Color.FromArgb(240, 190, 100);
+    public static readonly Color Bad = Color.FromArgb(240, 120, 120);
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    // Dark title bar on Windows 10 (2004+) and 11; ignored elsewhere.
+    public static void DarkTitle(Form form)
+    {
+        form.HandleCreated += delegate
+        {
+            try { int on = 1; if (DwmSetWindowAttribute(form.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(form.Handle, 19, ref on, 4); } catch { }
+        };
+    }
+
+    public static Form Window(string title, int width, int height)
+    {
+        var form = new Form {
+            Text = title, ClientSize = new Size(width, height), BackColor = Back, ForeColor = Text,
+            Font = new Font("Segoe UI", 10f), FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = true, StartPosition = FormStartPosition.CenterScreen,
+            AutoScaleMode = AutoScaleMode.Dpi
+        };
+        try { form.Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
+        DarkTitle(form);
+        return form;
+    }
+
+    public static Label Label(Control parent, string text, int x, int y, int width, int height, Color color, float size = 10f, bool bold = false)
+    {
+        var label = new Label {
+            Text = text, Location = new Point(x, y), Size = new Size(width, height), ForeColor = color,
+            BackColor = Color.Transparent, Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular)
+        };
+        parent.Controls.Add(label);
+        return label;
+    }
+
+    public static Button Button(Control parent, string text, int x, int y, int width, bool primary)
+    {
+        var button = new Button {
+            Text = text, Location = new Point(x, y), Size = new Size(width, 36), FlatStyle = FlatStyle.Flat,
+            BackColor = primary ? Accent : Panel, ForeColor = primary ? Back : Text, Cursor = Cursors.Hand,
+            Font = new Font("Segoe UI", 10f, primary ? FontStyle.Bold : FontStyle.Regular)
+        };
+        button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(60, 65, 78);
+        parent.Controls.Add(button);
+        return button;
+    }
+
+    public static CheckBox Check(Control parent, string text, int x, int y, int width, bool value)
+    {
+        var box = new CheckBox {
+            Text = text, Location = new Point(x, y), Size = new Size(width, 26), Checked = value,
+            ForeColor = Text, BackColor = Color.Transparent, Cursor = Cursors.Hand
+        };
+        parent.Controls.Add(box);
+        return box;
+    }
+
+    public static void Header(Control parent, string title, string subtitle)
+    {
+        try
+        {
+            var icon = new PictureBox {
+                Image = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location).ToBitmap(),
+                SizeMode = PictureBoxSizeMode.Zoom, Location = new Point(24, 22), Size = new Size(44, 44), BackColor = Color.Transparent
+            };
+            parent.Controls.Add(icon);
+        }
+        catch { }
+        Label(parent, title, 80, 18, 440, 32, Accent, 17f, true);
+        Label(parent, subtitle, 82, 50, 440, 22, Muted, 9.5f);
+    }
+}
+
+// Themed message box.
+internal static class Dialog
+{
+    public static int Show(IWin32Window owner, string text, string title, bool problem, params string[] buttons)
+    {
+        using (var form = Look.Window(title, 460, 10))
+        {
+            form.MinimizeBox = false;
+            form.StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
+            form.ShowInTaskbar = owner == null;
+            var marker = Look.Label(form, problem ? "!" : "?", 22, 20, 28, 34, problem ? Look.Warn : Look.Accent, 18f, true);
+            var message = new Label {
+                Text = text, Location = new Point(58, 22), MaximumSize = new Size(380, 0), AutoSize = true,
+                ForeColor = Look.Text, BackColor = Color.Transparent
+            };
+            form.Controls.Add(message);
+            int y = Math.Max(70, message.Bottom + 22);
+            int result = buttons.Length - 1;
+            int x = 460 - 20;
+            for (int i = buttons.Length - 1; i >= 0; i--)
+            {
+                int width = Math.Max(96, TextRenderer.MeasureText(buttons[i], form.Font).Width + 30);
+                x -= width;
+                int index = i;
+                var button = Look.Button(form, buttons[i], x, y, width, i == 0);
+                button.Click += delegate { result = index; form.Close(); };
+                if (i == 0) form.AcceptButton = button;
+                x -= 10;
+            }
+            form.ClientSize = new Size(460, y + 56);
+            if (owner == null) form.ShowDialog(); else form.ShowDialog(owner);
+            return result;
+        }
+    }
+}
+
+// ---------- Setup window ----------
+
+internal sealed class SetupWindow : Form
+{
+    private readonly string destination;
+    private readonly CheckBox desktop, open;
+    private readonly Button install, cancel;
+    private readonly ProgressBar bar;
+    private readonly Label status, nodeStatus, codexStatus;
+    private readonly LinkLabel nodeLink;
+    private bool busy, finished;
+    public int ExitCode = 0;
+
+    public SetupWindow(string destination)
+    {
+        this.destination = destination;
+        var shell = Look.Window("agenticPower Setup", 560, 470);
+        Text = shell.Text; ClientSize = shell.ClientSize; BackColor = shell.BackColor; ForeColor = shell.ForeColor;
+        Font = shell.Font; FormBorderStyle = shell.FormBorderStyle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi; Icon = shell.Icon; shell.Dispose();
+
+        long version = Installer.PackagedVersion();
+        bool update = Installer.IsInstalled(destination);
+        long installed = update ? DesktopUpdate.InstalledVersion(destination) : 0;
+        Look.Header(this, "agenticPower", "Build and publish SEO websites with AI · build " + version);
+
+        string intro = update
+            ? (installed > 0 ? "agenticPower build " + installed + " is installed. " : "agenticPower is installed. ") +
+              "Setup will update it. Your websites, tasks and sign-ins are kept."
+            : "Setup installs agenticPower for your Windows account. No administrator rights are needed.";
+        Look.Label(this, intro, 24, 88, 512, 42, Look.Text);
+        Look.Label(this, "Install location", 24, 134, 200, 20, Look.Muted, 9f);
+        var path = new TextBox {
+            Text = destination, ReadOnly = true, Location = new Point(24, 155), Size = new Size(512, 26),
+            BackColor = Look.Panel, ForeColor = Look.Text, BorderStyle = BorderStyle.FixedSingle
+        };
+        Controls.Add(path);
+
+        desktop = Look.Check(this, "Create a desktop shortcut", 24, 194, 500, true);
+        open = Look.Check(this, "Open agenticPower when Setup finishes", 24, 222, 500, true);
+
+        var needs = new Panel { Location = new Point(24, 260), Size = new Size(512, 80), BackColor = Look.Panel };
+        Controls.Add(needs);
+        Look.Label(needs, "What agenticPower needs", 12, 8, 300, 20, Look.Muted, 9f, true);
+        nodeStatus = Look.Label(needs, "⏳  Checking for Node.js…", 12, 30, 330, 20, Look.Muted, 9.5f);
+        nodeLink = new LinkLabel { Text = "Get Node.js", Location = new Point(360, 30), Size = new Size(140, 20), Visible = false,
+            LinkColor = Look.Accent, ActiveLinkColor = Look.Accent, BackColor = Color.Transparent };
+        nodeLink.LinkClicked += delegate { try { Process.Start("https://nodejs.org/en/download"); } catch { } };
+        needs.Controls.Add(nodeLink);
+        codexStatus = Look.Label(needs, "⏳  Checking for the Codex AI engine…", 12, 52, 490, 20, Look.Muted, 9.5f);
+
+        bar = new ProgressBar { Location = new Point(24, 356), Size = new Size(512, 10), Visible = false, Style = ProgressBarStyle.Continuous };
+        Controls.Add(bar);
+        status = Look.Label(this, "", 24, 372, 512, 40, Look.Muted, 9.5f);
+
+        install = Look.Button(this, update ? "Update" : "Install", 336, 418, 200, true);
+        cancel = Look.Button(this, "Cancel", 224, 418, 100, false);
+        AcceptButton = install;
+        ActiveControl = install;
+        Look.DarkTitle(this);
+        install.Click += delegate { if (finished) Finish(); else Start(); };
+        cancel.Click += delegate { Close(); };
+        FormClosing += (s, e) => { if (busy) { e.Cancel = true; status.Text = "Please wait. Setup is finishing…"; } };
+        Shown += delegate { CheckRequirements(); };
+    }
+
+    private void CheckRequirements()
+    {
+        Task.Run(() =>
+        {
+            string node = Run("node", "--version");
+            bool codex = Run("cmd.exe", "/c where codex") != null || CodexInstalled();
+            BeginInvoke((Action)delegate
+            {
+                if (node != null && node.StartsWith("v"))
+                {
+                    int major; Int32.TryParse(node.Substring(1).Split('.')[0], out major);
+                    if (major >= 18) { nodeStatus.Text = "✔  Node.js " + node.Trim() + " found"; nodeStatus.ForeColor = Look.Good; }
+                    else { nodeStatus.Text = "⚠  Node.js " + node.Trim() + " is too old (need 18 or newer)"; nodeStatus.ForeColor = Look.Warn; nodeLink.Visible = true; }
+                }
+                else { nodeStatus.Text = "⚠  Node.js not found. Install it to build websites."; nodeStatus.ForeColor = Look.Warn; nodeLink.Visible = true; }
+                if (codex) { codexStatus.Text = "✔  Codex AI engine found. Sign in from AI worker > Sign in."; codexStatus.ForeColor = Look.Good; }
+                else { codexStatus.Text = "ⓘ  Codex AI engine not found yet. You can install and sign in later in the app."; codexStatus.ForeColor = Look.Muted; }
+            });
+        });
+    }
+
+    private static bool CodexInstalled()
+    {
+        try
+        {
+            string npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "codex.cmd");
+            if (File.Exists(npm)) return true;
+            string extensions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".vscode", "extensions");
+            return Directory.Exists(extensions) && Directory.GetDirectories(extensions, "openai.chatgpt-*").Length > 0;
+        }
+        catch { return false; }
+    }
+
+    private static string Run(string file, string arguments)
+    {
+        try
+        {
+            using (var process = Process.Start(new ProcessStartInfo(file, arguments) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+            }))
+            {
+                string output = process.StandardOutput.ReadToEnd();
+                if (!process.WaitForExit(5000)) { try { process.Kill(); } catch { } return null; }
+                return process.ExitCode == 0 ? output.Trim() : null;
+            }
+        }
+        catch { return null; }
+    }
+
+    private void Start()
+    {
+        if (Installer.WorkerRunning(destination))
+        {
+            Dialog.Show(this, "An AI worker is still building a website. Open agenticPower and stop it (or let it finish), then select Install again.", "AI worker is busy", true, "OK");
+            return;
+        }
+        if (Installer.IsAppRunning(destination))
+        {
+            if (Dialog.Show(this, "agenticPower is open. Close it now so Setup can continue?\n\nSave any edits in open windows first.", "Close agenticPower", false, "Close it and continue", "Cancel") != 0)
+                return;
+            Installer.CloseApp(destination, false);
+            if (Installer.IsAppRunning(destination))
+            {
+                if (Dialog.Show(this, "agenticPower did not close (a window may be asking a question). Force it to close?", "Close agenticPower", true, "Force close", "Cancel") != 0)
+                    return;
+                Installer.CloseApp(destination, true);
+            }
+        }
+        busy = true;
+        install.Enabled = cancel.Enabled = desktop.Enabled = open.Enabled = false;
+        bar.Visible = true; bar.Value = 0; status.ForeColor = Look.Muted;
+        bool shortcut = desktop.Checked;
+        Task.Run(() =>
+        {
+            try
+            {
+                Installer.Install(destination, shortcut, (percent, message) =>
+                    BeginInvoke((Action)delegate { bar.Value = Math.Min(100, percent); status.Text = message; }));
+                BeginInvoke((Action)Done);
+            }
+            catch (Exception error)
+            {
+                Installer.Log(error);
+                BeginInvoke((Action)delegate { Failed(error); });
+            }
+        });
+    }
+
+    private void Done()
+    {
+        busy = false; finished = true;
+        bar.Value = 100;
+        status.ForeColor = Look.Good;
+        status.Text = "✔  agenticPower is installed. Open it from Start or your desktop. To remove it later, use Windows Settings > Apps > Installed apps.";
+        install.Text = open.Checked ? "Open agenticPower" : "Finish";
+        install.Enabled = true;
+        cancel.Visible = false;
+    }
+
+    private void Failed(Exception error)
+    {
+        busy = false;
+        bar.Visible = false;
+        status.ForeColor = Look.Bad;
+        status.Text = "Setup did not finish. Nothing you made was lost.";
+        install.Text = "Try again";
+        install.Enabled = cancel.Enabled = desktop.Enabled = open.Enabled = true;
+        Dialog.Show(this, Installer.Friendly(error), "agenticPower Setup", true, "OK");
+    }
+
+    private void Finish()
+    {
+        if (open.Checked)
+            try { Installer.OpenApp(destination); } catch (Exception error) { Installer.Log(error); }
+        Close();
+    }
+}
+
+// ---------- Uninstall window ----------
+
+internal sealed class UninstallWindow : Form
+{
+    private readonly string destination;
+    private readonly CheckBox keep;
+    private readonly Button remove, cancel;
+    private readonly ProgressBar bar;
+    private readonly Label status;
+    private bool busy, finished;
+    public int ExitCode = 0;
+
+    public UninstallWindow(string destination)
+    {
+        this.destination = destination;
+        var shell = Look.Window("Uninstall agenticPower", 560, 360);
+        Text = shell.Text; ClientSize = shell.ClientSize; BackColor = shell.BackColor; ForeColor = shell.ForeColor;
+        Font = shell.Font; FormBorderStyle = shell.FormBorderStyle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi; Icon = shell.Icon; shell.Dispose();
+
+        Look.Header(this, "Uninstall agenticPower", "Remove the app from this PC");
+        Look.Label(this, "This removes agenticPower, its shortcuts and its entry in Windows Installed apps. Websites you already published on Vercel stay online.", 24, 88, 512, 44, Look.Text);
+        keep = Look.Check(this, "Keep my websites and tasks (they come back if I install again)", 24, 142, 512, true);
+        Look.Label(this, "Kept in: " + destination + "\\jobs and \\sites", 44, 168, 492, 20, Look.Muted, 9f);
+        bar = new ProgressBar { Location = new Point(24, 220), Size = new Size(512, 10), Visible = false, Style = ProgressBarStyle.Continuous };
+        Controls.Add(bar);
+        status = Look.Label(this, "", 24, 238, 512, 60, Look.Muted, 9.5f);
+        remove = Look.Button(this, "Uninstall", 376, 306, 160, true);
+        cancel = Look.Button(this, "Cancel", 264, 306, 100, false);
+        ActiveControl = cancel;
+        Look.DarkTitle(this);
+        remove.Click += delegate { if (finished) Close(); else Start(); };
+        cancel.Click += delegate { ExitCode = 1; Close(); };
+        FormClosing += (s, e) => { if (busy) e.Cancel = true; };
+    }
+
+    private void Start()
+    {
+        bool keepData = keep.Checked;
+        if (!keepData && Dialog.Show(this, "Your websites, tasks and saved sign-ins on this PC will be deleted permanently. Published websites stay online.\n\nDelete everything?", "Delete everything", true, "Delete everything", "Cancel") != 0)
+            return;
+        if (Installer.WorkerRunning(destination))
+        {
+            Dialog.Show(this, "An AI worker is still building a website. Open agenticPower and stop it (or let it finish), then uninstall.", "AI worker is busy", true, "OK");
+            return;
+        }
+        if (Installer.IsAppRunning(destination))
+        {
+            if (Dialog.Show(this, "agenticPower is open. Close it now and uninstall?", "Close agenticPower", false, "Close it and continue", "Cancel") != 0)
+                return;
+            Installer.CloseApp(destination, false);
+            if (Installer.IsAppRunning(destination)) Installer.CloseApp(destination, true);
+        }
+        busy = true;
+        remove.Enabled = cancel.Enabled = keep.Enabled = false;
+        bar.Visible = true;
+        Task.Run(() =>
+        {
+            try
+            {
+                var left = Installer.Uninstall(destination, keepData, (percent, message) =>
+                    BeginInvoke((Action)delegate { bar.Value = Math.Min(100, percent); status.Text = message; }));
+                BeginInvoke((Action)delegate { Done(keepData, left); });
+            }
+            catch (Exception error)
+            {
+                Installer.Log(error);
+                BeginInvoke((Action)delegate
+                {
+                    busy = false; bar.Visible = false;
+                    remove.Enabled = cancel.Enabled = keep.Enabled = true;
+                    status.ForeColor = Look.Bad; status.Text = "Uninstall did not finish.";
+                    Dialog.Show(this, Installer.Friendly(error), "Uninstall agenticPower", true, "OK");
+                });
+            }
+        });
+    }
+
+    private void Done(bool keepData, List<string> left)
+    {
+        busy = false; finished = true;
+        status.ForeColor = left.Count == 0 ? Look.Good : Look.Warn;
+        status.Text = left.Count == 0
+            ? "✔  agenticPower was removed." + (keepData ? " Your websites and tasks are kept in " + destination + "." : "")
+            : "agenticPower was removed, but " + left.Count + " item(s) were in use and could not be deleted. You can delete them later from " + destination + ".";
+        remove.Text = "Close";
+        remove.Enabled = true;
+        cancel.Visible = false;
+        if (left.Count > 0)
+        {
+            var folder = Look.Button(this, "Open folder", 24, 306, 140, false);
+            folder.Click += delegate { try { Process.Start("explorer.exe", "\"" + destination + "\""); } catch { } };
+        }
     }
 }

@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker,draftHomepage,draftFaq,openWebsitePreview} from './lib/desktop-worker.mjs';
+import {runWorker,acquireLock,engineArgs,redact,workspace,controlWorker,recoverWorker,draftHomepage,draftFaq,openWebsitePreview,engineEnv,TECHNICAL_FAILURE} from './lib/desktop-worker.mjs';
 
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'desktop-worker-')),job=path.join(root,'jobs','test');fs.mkdirSync(path.join(root,'desktop'),{recursive:true});
@@ -17,7 +17,7 @@ function fixture(){
  const state=JSON.parse(fs.readFileSync(path.join(job,'state.json'),'utf8'));state.tasks=state.tasks.slice(0,2);fs.writeFileSync(path.join(job,'state.json'),JSON.stringify(state));
  return {root,job,state:()=>JSON.parse(fs.readFileSync(path.join(job,'state.json'),'utf8')),cleanup:()=>fs.rmSync(root,{recursive:true,force:true})};
 }
-function fakeEngine(fixture,{complete=true,forge=false,onStarted}={}){
+function fakeEngine(fixture,{complete=true,forge=false,saveOnly=false,onStarted}={}){
  return (engine,args)=>{
   assert.ok(args.includes('workspace-write'));assert.ok(!args.some(a=>a.includes('dangerously')));
   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();let prompt='';child.stdin.on('data',data=>prompt+=data);
@@ -25,7 +25,7 @@ function fakeEngine(fixture,{complete=true,forge=false,onStarted}={}){
    const task=fixture.state().tasks.find(t=>t.status==='running');assert.ok(task,'Desktop claims the assigned role before launch');assert.ok(prompt.includes(task.agent));assert.ok(prompt.includes('already claimed'));
    onStarted?.(child);
    if(complete){const evidence='artifacts/'+task.id+'-actual-output.md';fs.writeFileSync(path.join(fixture.job,evidence),'Output created by the simulated engine process.');fs.writeFileSync(path.join(fixture.job,task.artifact),JSON.stringify({stage_id:task.id,agent:task.agent,summary:'Fixture work',handoff:'Next queued role',decisions:[],assumptions:[],sources:[],outputs:[evidence],checks:[{name:'Fixture output',passed:true,evidence}],limitations:[]}));
-    const result=spawnSync(process.execPath,[path.join(fixture.root,'workflow.mjs'),'complete','--job',fixture.job,'--agent',task.agent],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);
+    const result=saveOnly?{status:0}:spawnSync(process.execPath,[path.join(fixture.root,'workflow.mjs'),'complete','--job',fixture.job,'--agent',task.agent],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);
     if(forge)fs.unlinkSync(path.join(fixture.job,evidence));
    }
    child.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Role done'}})+'\n');child.emit('close',0);
@@ -154,7 +154,7 @@ test('worker skips oversized engine records across chunks and keeps reading subs
     child.stdout.write(JSON.stringify({item:{type:'agent_message',text:'z'.repeat(20000)}})+'\n');
    }})
   }),/validated handoff/);
-  assert.equal(events.filter(event=>event.message.includes('oversized engine output')).length,1);
+  assert.equal(events.filter(event=>event.message.includes('oversized engine output')).length,3); // first try + 2 automatic retries
   assert.ok(!events.some(event=>event.message.includes('discarded suffix')));
   assert.ok(events.some(event=>event.message.endsWith(' [truncated]')&&event.message.length<8300));
   assert.ok(events.some(event=>event.message==='Role done'));
@@ -203,7 +203,7 @@ test('fast mode runs a whole phase in one engine session, still validating every
  try{
   const brief=JSON.parse(fs.readFileSync(path.join(f.job,'brief.json'),'utf8'));brief.workflow_speed='fast';fs.writeFileSync(path.join(f.job,'brief.json'),JSON.stringify(brief));
   const launch=(engine,args)=>{
-   sessions++;const i=args.indexOf('-c');efforts.push(i>=0?args[i+1]:null);
+   sessions++;efforts.push(args.find(a=>a.startsWith('model_reasoning_effort'))??null);assert.ok(args.some(a=>a.startsWith('shell_environment_policy.set.NODE_OPTIONS')));
    const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();let prompt='';child.stdin.on('data',d=>prompt+=d);
    child.stdin.on('finish',()=>setImmediate(()=>{
     assert.match(prompt,/FAST MODE, ONE SESSION, SEVERAL ROLES/);
@@ -237,5 +237,38 @@ test('per-website locks allow up to 3 workers at once',async()=>{
   assert.throws(()=>acquireLock(f.root,jobs[2]),/Up to 3 websites/);
   third();releases.forEach(r=>r());
   assert.ok(!fs.existsSync(lockFile(f.job)));
+ }finally{f.cleanup();}
+});
+
+test('auto-fix: the desktop completes a handoff the AI saved but could not record (sandbox EPERM)',async()=>{
+ const f=fixture(),events=[];let launched=0;
+ try{
+  const inner=fakeEngine(f,{saveOnly:true});
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch:(e,a,o)=>{launched++;assert.match(o.env.NODE_OPTIONS,/--preserve-symlinks/);return inner(e,a,o);}});
+  assert.equal(launched,2);assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.ok(events.some(e=>/Auto-fix: the AI saved its/.test(e.message)));
+ }finally{f.cleanup();}
+});
+test('auto-fix: a technical failure is retried automatically, then the work continues',async()=>{
+ const f=fixture(),events=[];let calls=0;
+ try{
+  const ok=fakeEngine(f),broken=fakeEngine(f,{complete:false});
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch:(...x)=>(++calls===1?broken:ok)(...x)});
+  assert.equal(calls,3);assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.ok(events.some(e=>/Trying again automatically [(]1 of 2[)]/.test(e.message)));
+ }finally{f.cleanup();}
+});
+test('auto-fix: a step left running by a crashed worker of ours is reset; NODE_OPTIONS keeps existing flags',async()=>{
+ assert.equal(engineEnv({NODE_OPTIONS:'--max-old-space-size=4096'}).NODE_OPTIONS,'--max-old-space-size=4096 --preserve-symlinks --preserve-symlinks-main');
+ assert.equal(engineEnv({NODE_OPTIONS:'--preserve-symlinks'}).NODE_OPTIONS,'--preserve-symlinks --preserve-symlinks-main');
+ assert.ok(TECHNICAL_FAILURE.test("EPERM: operation not permitted, lstat 'C:\Users\ASUS'"));
+ assert.ok(!TECHNICAL_FAILURE.test('The brief has no domain; ask the owner which domain to use.'));
+ const f=fixture();
+ try{
+  const state=f.state();state.tasks[0].status='running';state.tasks[0].attempts=1;fs.writeFileSync(path.join(f.job,'state.json'),JSON.stringify(state));
+  const dead=spawnSync(process.execPath,['-e','0']).pid;
+  fs.writeFileSync(path.join(f.job,'worker-status.json'),JSON.stringify({status:'running',pid:dead,agent:state.tasks[0].agent}));
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,launch:fakeEngine(f)});
+  assert.ok(f.state().tasks.every(t=>t.status==='done'));
  }finally{f.cleanup();}
 });

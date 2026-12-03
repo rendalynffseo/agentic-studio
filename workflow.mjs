@@ -1,6 +1,7 @@
 // Sequential queue for a single orchestrator. Node.js 18+, no dependencies.
 import fs from 'node:fs';
 import path from 'node:path';
+import {realpath} from './lib/safe-path.mjs';
 import {fileURLToPath} from 'node:url';
 import crypto from 'node:crypto';
 import {recommendTemplate,applySelectionToBrief,loadTemplateLibrary} from './lib/template-selection.mjs';
@@ -17,8 +18,8 @@ function save(file, value) {
 function requireThat(condition, message) { if (!condition) throw new Error(message); }
 function evidence(job, value) {
   requireThat(typeof value === 'string' && value.trim(), 'Evidence needs a file path');
-  const file = fs.realpathSync(path.resolve(job, value));
-  const relative = path.relative(fs.realpathSync(job), file);
+  const file = realpath(path.resolve(job, value));
+  const relative = path.relative(realpath(job), file);
   requireThat(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative), 'Evidence must stay inside the job directory');
   const stat = fs.statSync(file);
   requireThat(stat.isFile() && stat.size > 0, `Missing or empty evidence: ${value}`);
@@ -141,9 +142,9 @@ export function validate(job, task) {
     validatePlacementMap(brief, snapshot, placement);
     if (task.id !== '06') {
       requireThat(typeof brief.project_path === 'string' && brief.project_path.trim(), 'Set project_path before verifying supplied copy in the built site');
-      const project = fs.realpathSync(path.resolve(fileURLToPath(new URL('.', import.meta.url)), brief.project_path));
+      const project = realpath(path.resolve(fileURLToPath(new URL('.', import.meta.url)), brief.project_path));
       requireThat(typeof data.user_content.output_directory === 'string', 'Record the built output directory relative to the project');
-      const output = fs.realpathSync(path.resolve(project, data.user_content.output_directory));
+      const output = realpath(path.resolve(project, data.user_content.output_directory));
       const relative = path.relative(project, output);
       requireThat(relative !== '..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative), 'Content output must stay inside the website project');
       const verified = verifyUserContent(brief, snapshot, placement, output);
