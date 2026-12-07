@@ -152,7 +152,10 @@ namespace AgenticStudio {
             var reset = Button("Reset view", delegate { office.ResetView(); });
             Button motion = null;
             motion = Button("Pause motion", delegate { office.ToggleMotion(); motion.Content = office.MotionEnabled ? "Pause motion" : "Resume motion"; });
-            foreach (var button in new[]{allStages, zoomOut, zoomIn, reset, motion}) {
+            Button names = null;
+            names = Button(office.ShowNames ? "Hide names" : "Show names", delegate { office.ShowNames = !office.ShowNames; });
+            office.ViewChanged += delegate { names.Content = office.ShowNames ? "Hide names" : "Show names"; };
+            foreach (var button in new[]{allStages, zoomOut, zoomIn, reset, motion, names}) {
                 button.Margin = new Thickness(0, 0, 8, 4);
                 mapActions.Children.Add(button);
             }

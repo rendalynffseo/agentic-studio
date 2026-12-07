@@ -42,7 +42,7 @@ namespace AgenticStudio {
             public Button Tag; public TextBlock TagName, TagLine; public Ellipse TagDot;
             public string CurrentPose = "stand";
             // Staff (guard, manager) are not workflow agents: they follow their own routine.
-            public bool Staff, Arrived, Carried, Held; public double DwellUntil, NextDwell, HoldUntil; public string StaffLine = "", ArriveLine = ""; public int Route; public Person Visiting; public Color TagColor;
+            public bool Staff, Arrived, Carried, Held; public double DwellUntil, NextDwell, HoldUntil, DropLift; public string StaffLine = "", ArriveLine = ""; public int Route; public Person Visiting; public Color TagColor;
             public readonly Model3DGroup Body = new Model3DGroup();
             public readonly ScaleTransform3D EyeScale = new ScaleTransform3D(1, 1, 1, 0, 1.68, .136);
         }
@@ -320,6 +320,7 @@ namespace AgenticStudio {
             if (now - lightingCheckedAt > 20) { lightingCheckedAt = now; UpdateLighting(); }
             var window = Window.GetWindow(this);
             if (!IsVisible || (window != null && window.WindowState == WindowState.Minimized)) return;
+            DragTick(dt);
             if (MotionEnabled) Step(dt);
             if (following != null) { pan += (new Vector3D(following.X, 0, following.Z) - pan) * Math.Min(1, dt * 4); UpdateCamera(); }
             else PositionTags();
@@ -366,6 +367,7 @@ namespace AgenticStudio {
                 default: la = Math.Sin(t * 1.3) * 3; ra = -Math.Sin(t * 1.3) * 3; head = Math.Sin(t * .5) * 26; break;
             }
             if (pose != "walk") lift += Math.Sin(t * 2.1) * .006;          // breathing
+            lift += p.DropLift;                                            // settling down after being put down
             p.EyeScale.ScaleY = (t * .9 + p.Seed * 3) % 4.3 < .13 ? .12 : 1;  // blinking
             p.CurrentPose = pose; p.Lift = lift;
             p.Move.OffsetX = p.X; p.Move.OffsetZ = p.Z; p.Raise.OffsetY = lift; p.Turn.Angle = p.Heading;
@@ -544,6 +546,7 @@ namespace AgenticStudio {
             // Nearest tags keep their place; tags behind them that would overlap are lifted so every name stays readable.
             var placed = new List<Rect>();
             foreach (var p in people.Where(x => x.Active).OrderBy(x => x == selected ? -1e9 : Vector3D.DotProduct(new Point3D(x.X, 0, x.Z) - camera.Position, f))) {
+                if (!TagShown(p)) { p.Tag.Visibility = Visibility.Collapsed; continue; }
                 var at = Project(new Point3D(p.X, 2.05 + p.Lift, p.Z));
                 double tw = p.Tag.ActualWidth > 0 ? p.Tag.ActualWidth : 60, th = p.Tag.ActualHeight > 0 ? p.Tag.ActualHeight : 20;
                 var rect = new Rect(at.X - tw / 2, at.Y - th - 2, tw, th);
@@ -595,7 +598,11 @@ namespace AgenticStudio {
             var point = e.GetPosition(this);
             if (placingCamera) { MoveCameraGhost(point); e.Handled = true; return; }
             if (DragMove(point)) { e.Handled = true; return; }
-            if (!pressed) { Cursor = HitPerson(point) != null ? Cursors.Hand : cameraGrip.IsMouseOver || card.IsMouseOver ? null : HitObject(point) != null ? Cursors.SizeAll : null; return; }
+            if (!pressed) {
+                var over = HitPerson(point);
+                if (over != hovered) { hovered = over; PositionTags(); }
+                Cursor = over != null ? Cursors.Hand : cameraGrip.IsMouseOver || card.IsMouseOver ? null : HitObject(point) != null ? Cursors.SizeAll : null; return;
+            }
             if (!dragging && (point - downPoint).Length < 4) return;
             dragging = true; Cursor = panning ? Cursors.SizeAll : Cursors.ScrollAll;
             var delta = point - lastPoint; lastPoint = point;
@@ -617,6 +624,7 @@ namespace AgenticStudio {
             if (click) Select(HitPerson(e.GetPosition(this)), false);
             e.Handled = true;
         }
+        protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); if (hovered != null) { hovered = null; PositionTags(); } }
         protected override void OnMouseWheel(MouseWheelEventArgs e) { base.OnMouseWheel(e); SetZoom(zoom * Math.Pow(1.12, e.Delta / 120.0)); e.Handled = true; }
         protected override void OnKeyDown(KeyEventArgs e) {
             base.OnKeyDown(e); bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
@@ -719,12 +727,13 @@ namespace AgenticStudio {
             foreach (var p in people.Where(x => x.Active).OrderBy(x => x.Name)) { var who = p; var item = new MenuItem { Header = who.Name + "  ·  " + who.JobTitle }; item.Click += delegate { FocusAgent(who); }; agentsItem.Items.Add(item); }
             var reset = new MenuItem { Header = "Back to the whole office" }; reset.Click += delegate { ResetView(); };
             var furniture = new MenuItem { Header = "Put the furniture back" }; furniture.Click += delegate { ResetLayout(); };
+            var names = new MenuItem { Header = "Show names", IsCheckable = true, IsChecked = ShowNames }; names.Click += delegate { ShowNames = !ShowNames; };
             var lighting = new MenuItem { Header = "Lighting" };
             foreach (var mode in new[] { new[] { "auto", "Match the time of day" }, new[] { "day", "Daytime" }, new[] { "evening", "Evening" }, new[] { "night", "Night" } }) {
                 string m = mode[0]; var item = new MenuItem { Header = mode[1], IsCheckable = true, IsChecked = LightingMode == m };
                 item.Click += delegate { SetLighting(m); }; lighting.Items.Add(item);
             }
-            menu.Items.Add(roomsItem); menu.Items.Add(agentsItem); menu.Items.Add(lighting); menu.Items.Add(new Separator()); menu.Items.Add(reset); menu.Items.Add(furniture);
+            menu.Items.Add(roomsItem); menu.Items.Add(agentsItem); menu.Items.Add(lighting); menu.Items.Add(names); menu.Items.Add(new Separator()); menu.Items.Add(reset); menu.Items.Add(furniture);
             menu.IsOpen = true;
         }
 
@@ -1195,6 +1204,7 @@ namespace AgenticStudio {
             if (reviewer.CurrentPose != "alert" || reviewer.Target != reviewer.Workstation.Alert) throw new Exception("An agent that needs input is not waving at their desk.");
             CheckLife(scene);
             CheckDragging(scene);
+            CheckSmoothDragAndNames(scene);
             string chosen = null; scene.AgentSelected += role => chosen = role;
             scene.Select(reviewer, false);
             if (chosen != "qa-agent" || scene.card.Visibility != Visibility.Visible || scene.cardName.Text != reviewer.Name) throw new Exception("Selecting an agent did not show their card.");
@@ -1220,7 +1230,7 @@ namespace AgenticStudio {
             if (scene.people.Where(p => p.Active && !p.Staff).Any(p => !scene.lounge.Contains(p.Target))) throw new Exception("Agents left the lounge before the task started.");
             scene.Update(new List<OfficeTask>());
             if (scene.people.Count(p => p.Active && !p.Staff) != CoreTeam.Length || scene.people.Where(p => p.Active && !p.Staff).Any(p => p.Status != "idle")) throw new Exception("The idle team was not shown without a task.");
-            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; once the task starts every agent sits at their desk, the current one types, finished agents wander the break rooms, wave when they need input; monitors light up; drag people, furniture (saved layout) and panels; a guard on patrol and a manager checking on working agents, time-of-day lighting with lamps, shadows, live screens, blinking server lights and street traffic; selection card, camera pin onto rooms and agents, tags follow the camera, zoom limits, pan and reset. No job files were changed.";
+            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; once the task starts every agent sits at their desk, the current one types, finished agents wander the break rooms, wave when they need input; monitors light up; smooth dragging of people, furniture (saved layout) and panels; names can be hidden (hover shows one); a guard on patrol and a manager checking on working agents, time-of-day lighting with lamps, shadows, live screens, blinking server lights and street traffic; selection card, camera pin onto rooms and agents, tags follow the camera, zoom limits, pan and reset. No job files were changed.";
         }
     }
 }

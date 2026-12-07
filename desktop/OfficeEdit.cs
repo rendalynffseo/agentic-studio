@@ -119,6 +119,7 @@ namespace AgenticStudio {
                         var o = objects.FirstOrDefault(x => x.Id == pair.Key); var xy = pair.Value as System.Collections.ArrayList;
                         if (o != null && xy != null && xy.Count == 2) MoveObject(o, Convert.ToDouble(xy[0]), Convert.ToDouble(xy[1]));
                     }
+                if (data.TryGetValue("names", out value) && value is bool) showNames = (bool)value;
                 if (data.TryGetValue("panels", out value) && value is Dictionary<string, object>)
                     foreach (var pair in (Dictionary<string, object>)value) {
                         var panel = pair.Key == "camera" ? cameraPin : pair.Key == "card" ? (FrameworkElement)card : null; var xy = pair.Value as System.Collections.ArrayList;
@@ -131,11 +132,12 @@ namespace AgenticStudio {
             var moved = new Dictionary<string, object>();
             foreach (var o in objects.Where(x => Math.Abs(x.Dx) > .001 || Math.Abs(x.Dz) > .001)) moved[o.Id] = new[] { Math.Round(o.Dx, 3), Math.Round(o.Dz, 3) };
             var panels = new Dictionary<string, object>();
+            var names = showNames;
             if (cameraPin.HorizontalAlignment == HorizontalAlignment.Left && cameraPin.VerticalAlignment == VerticalAlignment.Top) panels["camera"] = new[] { cameraPin.Margin.Left, cameraPin.Margin.Top };
             if (card.HorizontalAlignment == HorizontalAlignment.Left && card.VerticalAlignment == VerticalAlignment.Top) panels["card"] = new[] { card.Margin.Left, card.Margin.Top };
             try {
                 Directory.CreateDirectory(Path.GetDirectoryName(layoutFile));
-                File.WriteAllText(layoutFile + ".tmp", new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "objects", moved }, { "panels", panels } }));
+                File.WriteAllText(layoutFile + ".tmp", new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "objects", moved }, { "panels", panels }, { "names", names } }));
                 if (File.Exists(layoutFile)) File.Delete(layoutFile);
                 File.Move(layoutFile + ".tmp", layoutFile);
             } catch { }
@@ -146,14 +148,13 @@ namespace AgenticStudio {
         FrameworkElement movingPanel; Vector panelGrab, objectGrab;
         public string DragStatus { get; private set; }     // what is being dragged, for the status line
         void StartCarry(Person p) {
-            carried = p; p.Carried = true; p.Held = false; p.Path.Clear();
+            carried = p; p.Carried = true; p.Held = false; p.Path.Clear(); p.DropLift = 0; carryGoal = new Point(p.X, p.Z); FastFrames(true);
             DragStatus = "Moving " + p.Name; Cursor = System.Windows.Input.Cursors.SizeAll;
             if (ViewChanged != null) ViewChanged();
         }
         void MoveCarried(Point at) {
             var g = GroundPoint(at); if (!g.HasValue || carried == null) return;
-            carried.X = Math.Max(-15.6, Math.Min(25.6, g.Value.X)); carried.Z = Math.Max(-9.6, Math.Min(9.6, g.Value.Y));
-            Apply(carried, "carried"); PositionTags();
+            carryGoal = new Point(Math.Max(-15.6, Math.Min(25.6, g.Value.X)), Math.Max(-9.6, Math.Min(9.6, g.Value.Y)));
         }
         // Put a person down. They stay there for a while, then walk back to what their task needs.
         void DropCarried() {
@@ -163,7 +164,7 @@ namespace AgenticStudio {
             var nearest = spots.OrderBy(s => Dist(s.X, s.Z, p.X, p.Z)).First();
             var drop = new Spot { X = p.X, Z = p.Z, Facing = p.Heading, Pose = "stand", Chain = new[] { P(nearest.X, nearest.Z) }.Concat(nearest.Chain ?? new Point[0]).ToArray() };
             p.Target = drop; p.From = drop; p.Path.Clear(); p.Held = true; p.HoldUntil = time + 12;
-            Apply(p, "stand"); DragStatus = ""; Cursor = null; PositionTags();
+            p.DropLift = Math.Max(0, p.Lift); Apply(p, "stand"); FastFrames(false); DragStatus = ""; Cursor = null; PositionTags();
             if (ViewChanged != null) ViewChanged();
         }
         IEnumerable<Spot> AllSpots() {
@@ -179,18 +180,18 @@ namespace AgenticStudio {
         void StartObjectDrag(OfficeObject o, Point at) {
             var g = GroundPoint(at); if (!g.HasValue) return;
             draggedObject = o; objectGrab = new Vector(o.BaseX + o.Dx - g.Value.X, o.BaseZ + o.Dz - g.Value.Y);
-            o.Move.OffsetY = .12; DragStatus = "Moving the " + (KindNames.ContainsKey(o.Kind) ? KindNames[o.Kind] : o.Kind);
+            objectGoal = new Vector(o.Dx, o.Dz); FastFrames(true); DragStatus = "Moving the " + (KindNames.ContainsKey(o.Kind) ? KindNames[o.Kind] : o.Kind);
             Cursor = System.Windows.Input.Cursors.SizeAll; if (ViewChanged != null) ViewChanged();
         }
         void MoveDraggedObject(Point at) {
             var g = GroundPoint(at); if (!g.HasValue || draggedObject == null) return;
             var o = draggedObject;
-            MoveObject(o, g.Value.X + objectGrab.X - o.BaseX, g.Value.Y + objectGrab.Y - o.BaseZ);
-            PositionTags();
+            objectGoal = new Vector(g.Value.X + objectGrab.X - o.BaseX, g.Value.Y + objectGrab.Y - o.BaseZ);
         }
         void DropObject() {
             if (draggedObject == null) return;
-            draggedObject.Move.OffsetY = 0; draggedObject = null; DragStatus = ""; Cursor = null; SaveLayout();
+            if (!settling.Contains(draggedObject)) settling.Add(draggedObject);
+            draggedObject = null; DragStatus = ""; Cursor = null; FastFrames(false); SaveLayout();
             if (ViewChanged != null) ViewChanged();
         }
         // On-screen panels (the Camera pin by its grip, the agent card by its header) can be moved anywhere in the view.
@@ -229,6 +230,76 @@ namespace AgenticStudio {
             if (carried != null) { DropCarried(); return true; }
             if (draggedObject != null) { DropObject(); return true; }
             return false;
+        }
+
+        // ---------- smooth movement ----------
+        // The mouse sets where a dragged person or piece should be; every frame it glides there, so dragging feels
+        // smooth even when the mouse jumps. Furniture lifts while held and settles when let go; people float down.
+        Point carryGoal; Vector objectGoal; readonly List<OfficeObject> settling = new List<OfficeObject>();
+        void DragTick(double dt) {
+            double k = 1 - Math.Exp(-dt * 16);
+            if (carried != null) {
+                double dx = carryGoal.X - carried.X, dz = carryGoal.Y - carried.Z;
+                carried.X += dx * k; carried.Z += dz * k;
+                if (dx * dx + dz * dz > .0004) carried.Heading = TurnToward(carried.Heading, Math.Atan2(dx, dz) * 180 / Math.PI, 540 * dt);
+                Apply(carried, "carried");
+            }
+            if (draggedObject != null) {
+                var o = draggedObject;
+                MoveObject(o, o.Dx + (objectGoal.X - o.Dx) * k, o.Dz + (objectGoal.Y - o.Dz) * k);
+                o.Move.OffsetY += (.18 - o.Move.OffsetY) * k;
+            }
+            for (int i = settling.Count - 1; i >= 0; i--) {
+                var o = settling[i]; o.Move.OffsetY *= Math.Exp(-dt * 12);
+                if (o.Move.OffsetY < .002) { o.Move.OffsetY = 0; settling.RemoveAt(i); }
+            }
+            foreach (var p in people) if (p.DropLift > 0) {
+                p.DropLift *= Math.Exp(-dt * 9); if (p.DropLift < .003) p.DropLift = 0;
+                if (!MotionEnabled) Apply(p, p.Target != null ? p.Target.Pose : "stand");
+            }
+            if (carried != null || draggedObject != null || settling.Count > 0) PositionTags();
+        }
+        // Twice the frame rate while something is being dragged.
+        void FastFrames(bool on) { timer.Interval = TimeSpan.FromMilliseconds(on ? 16 : 33); }
+
+        // ---------- name tags on or off ----------
+        bool showNames = true; Person hovered;
+        public bool ShowNames {
+            get { return showNames; }
+            set { showNames = value; PositionTags(); SaveLayout(); if (ViewChanged != null) ViewChanged(); }
+        }
+        // With names hidden, the person under the mouse, the selected person and the one being carried still show theirs.
+        bool TagShown(Person p) { return showNames || p == selected || p == hovered || p == carried; }
+
+        static void CheckSmoothDragAndNames(OfficeScene scene) {
+            var p = scene.people.First(x => x.Active && !x.Staff);
+            scene.StartCarry(p); double startX = p.X; scene.carryGoal = new Point(p.X + 3, p.Z);
+            scene.DragTick(1 / 60.0);
+            if (p.X - startX <= .05 || p.X - startX >= 2.5) throw new Exception("A carried person does not glide toward the mouse.");
+            for (int i = 0; i < 90; i++) scene.DragTick(1 / 60.0);
+            if (Math.Abs(p.X - startX - 3) > .02) throw new Exception("A carried person did not reach the mouse.");
+            if (scene.timer.Interval.TotalMilliseconds > 20) throw new Exception("Dragging does not use the faster frame rate.");
+            scene.DropCarried();
+            if (p.DropLift < .3) throw new Exception("A put-down person does not float down.");
+            for (int i = 0; i < 120; i++) scene.DragTick(1 / 60.0);
+            if (p.DropLift != 0 || scene.timer.Interval.TotalMilliseconds < 30) throw new Exception("A put-down person did not settle, or the frame rate stayed high.");
+            p.Held = false;
+            var piece = scene.objects.First(o => o.Kind == "plant");
+            scene.draggedObject = piece; scene.objectGoal = new Vector(1, 0);
+            scene.DragTick(1 / 60.0);
+            if (piece.Dx <= .01 || piece.Dx >= .9 || piece.Move.OffsetY <= 0) throw new Exception("A dragged piece does not glide and lift.");
+            for (int i = 0; i < 90; i++) scene.DragTick(1 / 60.0);
+            scene.DropObject();
+            for (int i = 0; i < 120; i++) scene.DragTick(1 / 60.0);
+            if (Math.Abs(piece.Dx - 1) > .02 || piece.Move.OffsetY != 0) throw new Exception("A dropped piece did not settle on the floor.");
+            scene.MoveObject(piece, 0, 0);
+            scene.ShowNames = false; scene.UpdateCamera();
+            var shown = scene.people.Where(x => x.Active && x.Tag.Visibility != Visibility.Collapsed).ToList();
+            if (shown.Count != 0) throw new Exception("Hiding names left " + shown.Count + " name tags visible.");
+            scene.hovered = p; scene.PositionTags();
+            if (p.Tag.Visibility == Visibility.Collapsed) throw new Exception("Hovering a person with names hidden did not show their name.");
+            scene.hovered = null; scene.ShowNames = true;
+            if (scene.people.Where(x => x.Active).Any(x => x.Tag.Visibility == Visibility.Collapsed)) throw new Exception("Showing names again did not bring the tags back.");
         }
 
         // ---------- self-check for dragging (part of --scene-test) ----------
