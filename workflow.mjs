@@ -1,4 +1,4 @@
-// Sequential queue for a single orchestrator. Node.js 18+, no dependencies.
+// Step queue for the orchestrator (sequential, except steps in a parallel group). Node.js 18+, no dependencies.
 import fs from 'node:fs';
 import path from 'node:path';
 import {realpath} from './lib/safe-path.mjs';
@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import {recommendTemplate,applySelectionToBrief,loadTemplateLibrary} from './lib/template-selection.mjs';
 import {normalizeUserContent,activeUserContent,prepareUserContent,validatePlacementMap,verifyUserContent,saveUserContent} from './lib/user-content.mjs';
 
-import {teamTasks,agentPrompt} from './lib/agent-team.mjs';
+import {teamTasks,agentPrompt,availableTasks,PARALLEL_GROUPS} from './lib/agent-team.mjs';
+export {availableTasks,PARALLEL_GROUPS};
 import {homepageWordRange,checkSite,taskBaseline} from './lib/voice-check.mjs';
 const now = () => new Date().toISOString();
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
@@ -16,6 +17,22 @@ function save(file, value) {
   fs.renameSync(file + '.tmp', file);
 }
 function requireThat(condition, message) { if (!condition) throw new Error(message); }
+// Parallel agents update state.json from separate processes, so every change is made under a lock file.
+function lockState(job) {
+  const file = path.join(job, 'state.lock'), deadline = Date.now() + 120000, me = JSON.stringify({pid: process.pid, at: now()});
+  for (;;) {
+    try { fs.writeFileSync(file, me, {flag: 'wx'}); return () => { try { if (fs.readFileSync(file, 'utf8') === me) fs.unlinkSync(file); } catch {} }; }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let stale = false;
+      try { const owner = JSON.parse(fs.readFileSync(file, 'utf8')); stale = !pidAlive(owner.pid) || Date.now() - Date.parse(owner.at) > 600000; } catch { stale = true; }
+      if (stale) { try { fs.unlinkSync(file); } catch {} continue; }
+      requireThat(Date.now() < deadline, 'Another agent is updating this task; try again in a moment.');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+function pidAlive(pid) { if (!Number.isInteger(pid)) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
 function evidence(job, value) {
   requireThat(typeof value === 'string' && value.trim(), 'Evidence needs a file path');
   const file = realpath(path.resolve(job, value));
@@ -189,7 +206,7 @@ export function run(argv) {
   for (let i = 0; i < rest.length; i += 2) {
     requireThat(rest[i].startsWith('--') && rest[i + 1] && !rest[i + 1].startsWith('--'), 'Options require values');
     const key = rest[i].slice(2);
-    requireThat(['job', ...allowed[command]].includes(key) && !Object.hasOwn(args, key), `Unknown or repeated option: ${key}`);
+    requireThat(['job', ...allowed[command], ...(command === 'retry' ? ['agent'] : [])].includes(key) && !Object.hasOwn(args, key), `Unknown or repeated option: ${key}`);
     args[key] = rest[i + 1];
   }
   for (const key of ['job', ...allowed[command]]) requireThat(args[key]?.trim(), `Missing --${key}`);
@@ -215,6 +232,8 @@ export function run(argv) {
     return;
   }
   if (command === 'set-content') { console.log(JSON.stringify(saveUserContent(job, read(args.input)),null,2)); return; }
+  const release = ['claim', 'complete', 'fail', 'retry', 'reopen', 'upgrade-team'].includes(command) ? lockState(job) : () => {};
+  try {
   const state = read(stateFile);
   if(command==='agent-prompt'){console.log(agentPrompt(job,state,args.agent));return;}
   if(command==='upgrade-team'){
@@ -240,7 +259,15 @@ export function run(argv) {
     }
   } else {
     requireThat(task, 'All tasks are complete; reopen a stage or create a new job');
-    if (['claim', 'complete', 'fail'].includes(command)) requireThat(args.agent === task.agent, `Next task belongs to ${task.agent}`);
+    const open = availableTasks(state.tasks);
+    if (['claim', 'complete', 'fail'].includes(command)) {
+      const mine = open.find(t => t.agent === args.agent);
+      requireThat(mine, `Next task belongs to ${open.map(t => t.agent).join(' or ')}`);
+      task = mine;
+    } else if (command === 'retry') {
+      task = args.agent ? open.find(t => t.agent === args.agent) : (open.find(t => t.status === 'failed') || task);
+      requireThat(task, `Next task belongs to ${open.map(t => t.agent).join(' or ')}`);
+    }
     if (command === 'claim') {
       requireThat(task.status === 'pending', 'Only pending tasks can be claimed');
       Object.assign(task, {status: 'running', started_at: now(), attempts: task.attempts + 1});
@@ -260,6 +287,7 @@ export function run(argv) {
   state.events.push({at: now(), action: command, stage: task.id, ...(args.reason ? {reason: args.reason} : {})});
   save(stateFile, state);
   console.log(JSON.stringify(task, null, 2));
+  } finally { release(); }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

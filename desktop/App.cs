@@ -825,8 +825,17 @@ namespace AgenticStudio {
                             string type=Data.Get(e,"type"),message=Data.Get(e,"message").Trim(),agent=Data.Get(e,"agent");
                             if(type=="status"&&agent!="")currentAgent=agent;
                             var handoffAgent=System.Text.RegularExpressions.Regex.Match(message,@"^([a-z-]+-agent) completed");
-                            string owner=handoffAgent.Success?handoffAgent.Groups[1].Value:currentAgent;
+                            // Parallel agents tag their own messages; older single-agent logs use the last status.
+                            if(type=="status"&&message.StartsWith("Working: ")&&message.Contains(", ")){
+                                // Several agents started together: each one's feed gets its own "Started" line.
+                                DateTime started;DateTime.TryParse(Data.Get(e,"at"),out started);
+                                foreach(string name in message.Substring(9).Split(new[]{", "},StringSplitOptions.RemoveEmptyEntries))
+                                    if(agents.Contains(name)&&steps.Any(t=>Data.Get(t,"agent")==name))lines.Add(Tuple.Create(started.ToLocalTime(),type,"Started: "+Data.TaskTitle(steps.First(t=>Data.Get(t,"agent")==name))));
+                                continue;
+                            }
+                            string owner=handoffAgent.Success?handoffAgent.Groups[1].Value:type!="status"&&agent!=""?agent:currentAgent;
                             if(!agents.Contains(owner))continue;
+                            if(type!="status"&&agent!="")message=System.Text.RegularExpressions.Regex.Replace(message,@"^\[[a-z-]+\] ","");
                             if(type!="message"&&type!="handoff"&&!(type=="status"&&message!=""))continue;
                             if(message.StartsWith("Working: "))message="Started: "+Data.TaskTitle(steps.First(t=>Data.Get(t,"agent")==owner));
                             DateTime at;DateTime.TryParse(Data.Get(e,"at"),out at);

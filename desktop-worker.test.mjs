@@ -325,3 +325,63 @@ test('auto-fix: a step that needs a package gets it installed by the desktop and
   assert.ok(events.some(e=>/Installed what the AI asked for/.test(e.message)));
  }finally{f.cleanup();}
 });
+
+test('parallel: writing, blog posts and design run at the same time; development waits for all three',async()=>{
+ const f=fixture(),events=[];let live=0,peak=0;const order=[];
+ try{
+  const state=f.state(),base=state.tasks[0];
+  state.tasks=['content-agent','blog-writing-agent','design-agent','development-agent'].map((agent,i)=>({...base,id:'p'+i,agent,title:agent,status:'pending',attempts:0,artifact:'artifacts/handoff-p'+i+'.json'}));
+  fs.writeFileSync(path.join(f.job,'state.json'),JSON.stringify(state));
+  const launch=(engine,args)=>{
+   const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();let prompt='';child.stdin.on('data',d=>prompt+=d);
+   child.stdin.on('finish',()=>{
+    live++;peak=Math.max(peak,live);
+    const agent=(prompt.match(/worker for ONLY ([a-z-]+-agent)/)||prompt.match(/You are the actual worker for ONLY this assigned role/)&&[null,f.state().tasks.find(t=>t.status==='running').agent])[1];
+    const task=f.state().tasks.find(t=>t.agent===agent);
+    assert.equal(task.status,'running','the desktop claimed '+agent+' before starting it');
+    order.push('start '+agent);
+    setTimeout(()=>{
+     const evidence='artifacts/'+task.id+'-out.md';fs.writeFileSync(path.join(f.job,evidence),'Output from '+agent);
+     fs.writeFileSync(path.join(f.job,task.artifact),JSON.stringify({stage_id:task.id,agent,summary:'Fixture work',handoff:'Next',decisions:[],assumptions:[],sources:[],outputs:[evidence],checks:[{name:'Fixture',passed:true,evidence}],limitations:[]}));
+     const done=spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),'complete','--job',f.job,'--agent',agent],{encoding:'utf8'});assert.equal(done.status,0,done.stderr);
+     order.push('done '+agent);live--;child.emit('close',0);
+    },150);
+   });return child;
+  };
+  await runWorker({root:f.root,job:f.job,engine:'mock',checkLogin:false,emit:e=>events.push(e),launch});
+  assert.equal(peak,3,'content, blog writing and design ran at the same time');
+  assert.ok(order.indexOf('start development-agent')>Math.max(...['content-agent','blog-writing-agent','design-agent'].map(a=>order.indexOf('done '+a))),'development started after all three finished');
+  assert.ok(f.state().tasks.every(t=>t.status==='done'));
+  assert.ok(events.some(e=>/Parallel: content, blog-writing, design/.test(e.message)));
+  assert.equal(events.filter(e=>e.type==='handoff').length,4);
+  assert.ok(!fs.existsSync(path.join(f.job,'state.lock')),'the state lock is released');
+ }finally{f.cleanup();}
+});
+
+test('parallel: one step failing does not lose the others, and retry picks the failed one',async()=>{
+ const f=fixture();
+ try{
+  const state=f.state(),base=state.tasks[0];
+  state.tasks=['content-agent','blog-writing-agent','design-agent','development-agent'].map((agent,i)=>({...base,id:'p'+i,agent,title:agent,status:'pending',attempts:0,artifact:'artifacts/handoff-p'+i+'.json'}));
+  fs.writeFileSync(path.join(f.job,'state.json'),JSON.stringify(state));
+  const wf=(...a)=>spawnSync(process.execPath,[path.join(f.root,'workflow.mjs'),...a,'--job',f.job],{encoding:'utf8'});
+  for(const a of ['content-agent','blog-writing-agent','design-agent'])assert.equal(wf('claim','--agent',a).status,0);
+  assert.match(wf('claim','--agent','development-agent').stderr,/Next task belongs to/,'development cannot start early');
+  assert.equal(wf('fail','--agent','blog-writing-agent','--reason','needs input').status,0);
+  assert.equal(wf('retry').status,0);
+  const now=f.state().tasks;
+  assert.deepEqual(now.map(t=>t.status),['running','pending','running','pending']);
+ }finally{f.cleanup();}
+});
+
+test('parallel: design still runs with the writers when affiliate links sit between them; affiliate runs next',async()=>{
+ const {availableTasks}=await import('./lib/agent-team.mjs');
+ const task=(agent,status='pending')=>({agent,status});
+ let tasks=[task('architecture-agent','done'),task('content-agent'),task('blog-writing-agent'),task('affiliate-agent'),task('design-agent'),task('development-agent')];
+ assert.deepEqual(availableTasks(tasks).map(t=>t.agent),['content-agent','blog-writing-agent','design-agent']);
+ tasks=tasks.map(t=>['content-agent','blog-writing-agent','design-agent'].includes(t.agent)?{...t,status:'done'}:t);
+ assert.deepEqual(availableTasks(tasks).map(t=>t.agent),['affiliate-agent'],'affiliate waits for the copy and blog posts, then runs alone');
+ tasks=[task('content-agent','done'),task('design-agent'),task('development-agent')];
+ assert.deepEqual(availableTasks(tasks).map(t=>t.agent),['design-agent'],'development never joins the group');
+ assert.deepEqual(availableTasks([task('qa-agent'),task('release-agent')]).map(t=>t.agent),['qa-agent'],'other steps stay one at a time');
+});

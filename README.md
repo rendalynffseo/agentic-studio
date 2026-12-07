@@ -51,7 +51,7 @@ flowchart TD
     V -->|Defect report to responsible agent| C
 ```
 
-The defect arrow is a remediation path: reopen the responsible stage in the queue, which invalidates all later stages for revalidation. The queue follows the numbered sequence again. There is one active task per job; use separate job directories for separate websites.
+The defect arrow is a remediation path: reopen the responsible stage in the queue, which invalidates all later stages for revalidation. The queue follows the numbered sequence again. Steps run one at a time, except content, blog writing and design, which run at the same time because they depend only on earlier handoffs (set `"parallel_agents": false` in the brief to turn this off). Use separate job directories for separate websites.
 
 ## Queue commands
 
