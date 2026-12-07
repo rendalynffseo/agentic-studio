@@ -1,12 +1,12 @@
 # Agentic Studio for Windows
 
-Double-click **`Agentic Studio.exe`** in the workspace root, or use **`Start-Agentic.cmd`**. This is a native WPF desktop window with a native 2D village; it does not embed a browser, use Electron, or need the dashboard server.
+Double-click **`Agentic Studio.exe`** in the workspace root, or use **`Start-Agentic.cmd`**. This is a native WPF desktop window with a native 3D office; it does not embed a browser, use Electron, or need the dashboard server.
 
 Keep the executable in this workspace: it uses the adjacent queue scripts, `desktop/Theme.xaml`, templates, and `jobs/` directory. Requires Windows .NET Framework 4.x and Node.js 18+ on PATH. These were available on this computer when built.
 
-## Use the village
+## Use the office
 
-**Guild village** opens by default. Select a station to filter its stages and handoffs, or choose **Overview** for the complete stage list. Use **Setup** to check Node.js and open **AI worker** to check your Codex connection.
+**Office** opens by default: a 3D office with an executive office, meeting room, kitchen, game room, server & publishing room, reception, research lab, lounge and open workspace. Every AI agent is a named person (for example Quinn handles intake, Paige planning, Riley research, Cora content, Devon development, Quincy quality review and Rex releases). The office fills the window. Click a person or their name tag and only their task panel slides in: their status, the task they handle, its step and stage, what is needed (if they need you), the result, who they receive work from and hand it to, and live activity. Close it with **×**. The website button at the top (name and progress) opens the website details and tools, and **Menu** has quick actions: website details, start or watch the AI team, publish, edit, new website and setup. Choose **Overview** for the complete stage list. Use **Setup** to check Node.js and open **AI worker** to check your Codex connection.
 
 New tasks use a specialist team with one assigned worker per role: 14 core agents and up to four optional agents for blog strategy, blog writing, affiliate placement, and exact-content placement. Open **Agent team** for individual responsibilities, instructions, status, and handoff recipients. **Open AI worker** opens the native Start or continue, pause, stop, connection and live-log controls. The desktop launches a separate signed-in Codex process for each role; VS Code can remain closed. See [worker instructions](WORKER.md).
 
@@ -14,11 +14,11 @@ Existing queued tasks offer **Use specialist team** before execution begins. Act
 
 New tasks automatically choose from all 13 installed source templates. The choice appears as a **TEMPLATE SELECTED** event and `template-selection.json` deliverable. Include your preferred palette or layout in the task instructions to guide the selection. The planning agent reviews the choice before development. This behavior is supplied by the queue script, so the existing desktop executable picks it up without a rebuild.
 
-### Zoom and station status
+### Moving around and agent status
 
-Scroll over the village or use **Zoom in** and **Zoom out**. Above 100%, drag the village to reach offscreen stations. The minimap outline follows the visible area. **Reset zoom** recenters the village and restores the full view.
+Drag to rotate, right-drag (or Shift+drag) to move, and scroll or use **Zoom in** and **Zoom out**. Double-click or **Reset view** restores the full view. **Pause motion** stops the animation. Keyboard: arrows rotate, Shift+arrows move, +/- zoom, R resets, Esc clears the selection.
 
-Robots walk the village streets while the village is visible. Station labels show the status of real workflow stages. The selected task?s primary action is shown above Task tools. Expand Task tools to edit, deploy, or manage the task.
+People follow the real workflow: the agent whose step is running walks to their own desk in the workspace, sits and types, and their monitor lights up (green tag). An agent whose step needs your input stands at their desk and waves (amber tag). Agents waiting for their turn relax in the lounge, and agents who finished take a break in the kitchen or game room. In the task panel, **Open live view** opens the station's live progress, and **Follow in the office** keeps the camera on that person. The selected task?s primary action is shown above Task tools. Expand Task tools to edit, deploy, or manage the task.
 
 ### Manage tasks
 
@@ -71,4 +71,4 @@ The compiler is the Windows .NET Framework compiler; no dependency download or a
 
 The native data/interoperability check is `Agentic Studio.exe --self-test`; it saves `desktop/self-test-result.txt`. Queue and local dashboard tests remain available with `npm test`.
 
-`Agentic Studio.exe --scene-test` checks village zoom limits, station selection, and walking sprites without changing jobs. `desktop/check-ui.ps1` checks the native controls and briefly moves the mouse to exercise wheel zoom and verify that dragging pans only when zoomed in.
+`Agentic Studio.exe --scene-test` checks the office (walking routes, working, waiting, break and needs-input poses, monitors, agent card, camera limits) without changing jobs. `Agentic Studio.exe --office-preview` opens the office with sample statuses that change every few seconds. `desktop/check-ui.ps1` checks the native controls and briefly moves the mouse to exercise rotate, move, wheel zoom and selecting an agent.
