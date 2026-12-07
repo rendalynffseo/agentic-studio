@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
@@ -57,8 +57,8 @@ public static class SceneMouse {
 '@
 $rootWindow.SetFocus()
 $bounds = $office.Current.BoundingRectangle
-$dragX = [int]($bounds.Left + $bounds.Width * .45)
-$dragY = [int]($bounds.Top + $bounds.Height * .30)
+$dragX = [int]($bounds.Left + $bounds.Width * .06)
+$dragY = [int]($bounds.Top + $bounds.Height * .45)
 function Drag-Scene([uint32]$down, [uint32]$up) {
     [SceneMouse]::SetCursorPos($dragX, $dragY) | Out-Null
     [SceneMouse]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
@@ -106,8 +106,9 @@ $null = Find-Name $rootWindow 'Website tools'
 Invoke-Named $rootWindow 'Close panel'
 $menu = Find-Name $rootWindow 'Menu'
 Invoke-Element $menu
-$null = Find-Name $rootWindow 'Website details and tools'
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}') 2>$null
+Invoke-Named $rootWindow 'Website details and tools'
+$null = Find-Name $rootWindow 'Website tools'
+Invoke-Named $rootWindow 'Close panel'
 $null = Find-Name $rootWindow 'Showing all stages'
 
 $message = "PASS: 3D office shows $($tags.Count) named agents; zoom buttons, wheel zoom, drag to rotate, right-drag to move and reset work; clicking $agentName opens only their task panel; close hides it; the Website button and Menu open website details."

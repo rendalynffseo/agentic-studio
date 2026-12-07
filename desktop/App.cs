@@ -889,7 +889,7 @@ namespace AgenticStudio {
             names.Children.Add(new Border{Child=pillContent,CornerRadius=new CornerRadius(11),Padding=new Thickness(9,3,11,4),Margin=new Thickness(0,8,0,0),HorizontalAlignment=HorizontalAlignment.Left,
                 Background=new SolidColorBrush(Color.FromArgb(38,toneColor.R,toneColor.G,toneColor.B)),BorderBrush=tone,BorderThickness=new Thickness(1)});
             profile.Children.Add(names);inspector.Children.Add(profile);
-            string detail=st=="running"?name+" is at their desk in the workspace working on this now. Progress is saved as they go, so you can close the app.":
+            string detail=st=="running"?name+" is "+OfficeScene.PlaceFor(role)+" working on this now. Progress is saved as they go, so you can close the app.":
                 st=="failed"?name+" paused and needs something from you before the team can continue.":
                 st=="done"?name+" finished this task and handed the work to the next person.":
                 before==0?(started?name+" is next in line. Continue with AI to let them start.":name+" starts when you select Start with AI."):

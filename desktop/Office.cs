@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -86,7 +86,8 @@ namespace AgenticStudio {
         readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
         readonly Stopwatch clock = new Stopwatch();
         double last, time, yaw, pitch = 54, zoom = 1;
-        Vector3D pan;
+        static readonly Vector3D Home = new Vector3D(5, 0, 0);
+        Vector3D pan = Home;
         Point downPoint, lastPoint; bool pressed, dragging, panning, firstUpdate = true;
         Person selected, following;
         readonly Border card = new Border();
@@ -152,7 +153,7 @@ namespace AgenticStudio {
             }
             AssignSpots();
             firstUpdate = false;
-            foreach (var spot in desks.Concat(ops).Concat(meeting).Concat(new[] { exec, lab, reception })) {
+            foreach (var spot in desks.Concat(ops).Concat(meeting).Concat(departments.Values.SelectMany(d => d)).Concat(new[] { exec, lab, reception })) {
                 bool on = people.Any(p => p.Active && p.Workstation == spot && (p.Status == "running" || p.Status == "failed"));
                 bool busy = people.Any(p => p.Active && p.Workstation == spot && p.Status == "running");
                 if (spot.ScreenColor != null) {
@@ -191,10 +192,10 @@ namespace AgenticStudio {
             var forward = new Vector3D(f.X, 0, f.Z); if (forward.Length < .001) forward = new Vector3D(-Math.Sin(yaw * Math.PI / 180), 0, -Math.Cos(yaw * Math.PI / 180)); forward.Normalize();
             double scale = camera.Width / Math.Max(1, ActualWidth);
             pan += (-r * horizontal + forward * vertical / Math.Max(.35, Math.Sin(pitch * Math.PI / 180))) * scale;
-            pan = new Vector3D(Math.Max(-18, Math.Min(18, pan.X)), 0, Math.Max(-12, Math.Min(12, pan.Z)));
+            pan = new Vector3D(Math.Max(-14, Math.Min(24, pan.X)), 0, Math.Max(-12, Math.Min(12, pan.Z)));
             UpdateCamera();
         }
-        public void ResetView() { yaw = 0; pitch = 54; zoom = 1; pan = new Vector3D(); following = null; UpdateCamera(); }
+        public void ResetView() { yaw = 0; pitch = 54; zoom = 1; pan = Home; following = null; UpdateCamera(); }
         public void ToggleMotion() { MotionEnabled = !MotionEnabled; if (ViewChanged != null) ViewChanged(); }
 
         // ---------- people ----------
@@ -213,12 +214,33 @@ namespace AgenticStudio {
             string text = (role ?? "agent").Replace("-agent", "").Replace('-', ' ').Trim();
             return text.Length == 0 ? "Agent" : Char.ToUpperInvariant(text[0]) + text.Substring(1);
         }
-        // Everyone works in the open workspace: each agent has their own desk there (in team order).
+        // Planning happens in the meeting room, intake at reception, and every other agent works in their department office.
+        // Agents without a department use the shared desks in the open workspace.
         Spot WorkstationFor(string role) {
-            int index = Array.FindIndex(Roster, r => r[0] == role);
-            if (index >= 0 && index < desks.Count && !people.Any(p => p.Workstation == desks[index])) return desks[index];
+            if (role == "planning-agent") return meeting[0];
+            if (role == "queue-agent") return reception;
+            string department;
+            if (DepartmentOf.TryGetValue(role, out department)) {
+                var own = departments[department].FirstOrDefault(s => !people.Any(p => p.Workstation == s));
+                if (own != null) return own;
+            }
             var free = desks.FirstOrDefault(s => !people.Any(p => p.Workstation == s));
             return free ?? desks[people.Count % desks.Count];
+        }
+        public static readonly string[] Departments = { "Research & SEO", "Quality & Release", "Design & Development", "Content" };
+        static readonly Dictionary<string, string> DepartmentOf = new Dictionary<string, string> {
+            {"research-agent","Research & SEO"},{"technical-seo-agent","Research & SEO"},{"indexing-agent","Research & SEO"},{"measurement-agent","Research & SEO"},
+            {"qa-agent","Quality & Release"},{"accessibility-agent","Quality & Release"},{"release-agent","Quality & Release"},
+            {"setup-agent","Design & Development"},{"architecture-agent","Design & Development"},{"template-selection-agent","Design & Development"},{"design-agent","Design & Development"},{"development-agent","Design & Development"},
+            {"content-agent","Content"},{"content-placement-agent","Content"},{"blog-planning-agent","Content"},{"blog-writing-agent","Content"},{"affiliate-agent","Content"}};
+        readonly Dictionary<string, List<Spot>> departments = new Dictionary<string, List<Spot>>();
+        // Where the agent works, in words for the task panel.
+        public static string PlaceFor(string role) {
+            string department;
+            if (role == "planning-agent") return "in the meeting room";
+            if (role == "queue-agent") return "at the reception desk";
+            if (DepartmentOf.TryGetValue(role ?? "", out department)) return "at their desk in the " + department + " office";
+            return "at their desk in the workspace";
         }
         void AssignSpots() {
             var active = people.Where(p => p.Active).ToList();
@@ -380,8 +402,8 @@ namespace AgenticStudio {
         void ShowCard() {
             if (selected == null || !ShowAgentCard) { card.Visibility = Visibility.Collapsed; return; }
             var p = selected;
-            cardName.Text = p.Name; cardRole.Text = p.JobTitle + "  ·  " + p.Role;
-            cardStatus.Text = "●  " + StatusText(p.Status); cardStatus.Foreground = new SolidColorBrush(StatusColor(p.Status));
+            cardName.Text = p.Name; cardRole.Text = p.JobTitle + "  Â·  " + p.Role;
+            cardStatus.Text = "â—  " + StatusText(p.Status); cardStatus.Foreground = new SolidColorBrush(StatusColor(p.Status));
             cardTask.Text = p.TaskTitle == "" ? "No task yet" : "Task: " + p.TaskTitle;
             cardDescription.Text = p.TaskDescription; cardDescription.Visibility = p.TaskDescription == "" ? Visibility.Collapsed : Visibility.Visible;
             card.Visibility = Visibility.Visible;
@@ -389,7 +411,7 @@ namespace AgenticStudio {
         void BuildCard() {
             var stack = new StackPanel();
             var head = new DockPanel();
-            var close = new Button { Content = "×", FontSize = 15, Foreground = Brushes.White, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(6, 0, 6, 2), Cursor = Cursors.Hand, Template = PillTemplate() };
+            var close = new Button { Content = "Ã—", FontSize = 15, Foreground = Brushes.White, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(6, 0, 6, 2), Cursor = Cursors.Hand, Template = PillTemplate() };
             System.Windows.Automation.AutomationProperties.SetName(close, "Close agent card");
             close.Click += delegate { Select(null, false); };
             DockPanel.SetDock(close, Dock.Right); head.Children.Add(close);
@@ -437,7 +459,7 @@ namespace AgenticStudio {
             camera.LookDirection = center - camera.Position;
             camera.UpDirection = pitch > 84 ? new Vector3D(-Math.Sin(y), 0, -Math.Cos(y)) : new Vector3D(0, 1, 0);
             double aspect = ActualWidth > 1 && ActualHeight > 1 ? ActualWidth / ActualHeight : 1.5;
-            camera.Width = Math.Max(35, 24 * aspect) / zoom;
+            camera.Width = Math.Max(45, 25 * aspect) / zoom;
             PositionTags();
             if (ViewChanged != null) ViewChanged();
         }
@@ -632,11 +654,11 @@ namespace AgenticStudio {
 
             // Grounds, slab, street and trees.
             Floor(-46, -34, 46, 34, grass, 5, -.2);
-            Floor(-17.5, 10.6, 17.5, 13.4, concrete, 2, -.19);
+            Floor(-17.5, 10.6, 27.5, 13.4, concrete, 2, -.19);
             Floor(-46, 13.4, 46, 17, Texture(32, 13, (x, y, r) => y == 16 && x % 16 < 8 ? C("#e8dfb0") : Shade(C("#3a3d40"), r.Next(-5, 6))), 3, -.185);
-            Box(0, -.1, 0, 32.6, .2, 20.6, C("#5b5248"));
-            foreach (var t in new[] { new Point(-20, -8), new Point(-21, 2), new Point(-19.5, 9), new Point(20, -7), new Point(21, 1), new Point(19.5, 8.5), new Point(-9, -13), new Point(4, -13.5), new Point(13, -12.5) }) Tree(t.X, t.Y);
-            for (int i = 0; i < 6; i++) { Box(-12 + i * 4.8, -.1, 12.2, 2.4, .02, .08, C("#f0e6c0")); }
+            Box(5, -.1, 0, 42.6, .2, 20.6, C("#5b5248"));
+            foreach (var t in new[] { new Point(-20, -8), new Point(-21, 2), new Point(-19.5, 9), new Point(30, -7), new Point(31, 1), new Point(29.5, 8.5), new Point(-9, -13), new Point(4, -13.5), new Point(13, -12.5), new Point(22, -13) }) Tree(t.X, t.Y);
+            for (int i = 0; i < 9; i++) { Box(-12 + i * 4.8, -.1, 12.2, 2.4, .02, .08, C("#f0e6c0")); }
 
             // Floors per room.
             Floor(-16, -10, -10, -4, Wood("#9a6a42", 1), 2);        // executive office
@@ -644,7 +666,7 @@ namespace AgenticStudio {
             Floor(-4, -10, 2, -4, tiles, 1.2);                       // kitchen
             Floor(2, -10, 8, -4, Wood("#c99b62", 3), 2);             // game room
             Floor(8, -10, 16, -4, server, 1.6);                      // server room
-            Floor(-16, -4, 16, -2.5, hallway, 2);                    // hallway
+            Floor(-16, -4, 26, -2.5, hallway, 2);                    // hallway
             Floor(-16, -2.5, -10, 3.5, Wood("#b58556", 4), 2);       // reception
             Floor(-16, 3.5, -10, 10, Carpet("#3f5a4a", 5), 2);       // research lab
             Floor(-10, -2.5, 0, 10, Wood("#cfa36a", 6), 2);          // lounge
@@ -652,14 +674,14 @@ namespace AgenticStudio {
 
             // Walls (low, cut away so you can see into every room).
             Color wall = C("#e7ddcc");
-            Wall(-16, -10, 16, -10, wall); Wall(-16, 10, 16, 10, wall, -13, 1.0); Wall(-16, -10, -16, 10, wall, .5); Wall(16, -10, 16, 10, wall);
+            Wall(-16, -10, 26, -10, wall); Wall(-16, 10, 26, 10, wall, -13, 1.0); Wall(-16, -10, -16, 10, wall, .5); Wall(16, -10, 16, 10, wall, -3.25); Wall(26, -10, 26, 10, wall, -3.25);
             Wall(-16, -4, 16, -4, wall, -14.8, -8.8, -2.8, 3.2, 9.2);
             foreach (double x in new[] { -10.0, -4, 2, 8 }) Wall(x, -10, x, -4, wall);
             Wall(-16, -2.5, -10, -2.5, wall, -13); Wall(0, -2.5, 16, -2.5, wall, 1.0);
             Wall(-16, 3.5, -10, 3.5, wall); Wall(-10, -2.5, -10, 10, wall, 6.5); Wall(0, -2.5, 0, 10, wall, 5.2);
 
             BuildExecutive(); BuildMeeting(); BuildKitchen(); BuildGameRoom(); BuildServerRoom();
-            BuildReception(); BuildLab(); BuildLounge(); BuildWorkspace();
+            BuildReception(); BuildLab(); BuildLounge(); BuildWorkspace(); BuildDepartments();
             for (int i = 0; i < 10; i++) overflow.Add(new Spot { X = -8 + i * 1.6, Z = HallZ + (i % 2 == 0 ? -.35 : .35), Facing = i % 2 == 0 ? 0 : 180, Pose = "chat", Chain = new[] { new Point(-8 + i * 1.6, HallZ) } });
 
             RoomLabel("EXECUTIVE OFFICE", -13, -4.6); RoomLabel("MEETING ROOM", -7, -4.6); RoomLabel("KITCHEN", -1, -4.6);
@@ -888,7 +910,37 @@ namespace AgenticStudio {
                 tasks[next].Status = "running"; scene.Update(tasks);
             };
             timer.Start();
-            return new Window { Title = "Office preview", Width = 1280, Height = 800, Content = scene, Background = Brushes.Black };
+            return new Window { Title = "Office preview", Width = 1150, Height = 700, Content = scene, Background = Brushes.Black };
+        }
+
+        // East wing: four department offices off the extended hallway. Each has two columns of desks and a walking lane on its right.
+        void BuildDepartments() {
+            Color wall = C("#e7ddcc");
+            Floor(16, -10, 21, -4, Carpet("#3b5872", 21), 2); Floor(21, -10, 26, -4, Carpet("#5a4a6e", 22), 2);
+            Floor(16, -2.5, 21, 10, Carpet("#2f5a52", 23), 2); Floor(21, -2.5, 26, 10, Carpet("#7a5a2e", 24), 2);
+            Wall(16, -4, 26, -4, wall, 20.4, 25.4); Wall(21, -10, 21, -4, wall);
+            Wall(16, -2.5, 26, -2.5, wall, 20.4, 25.4); Wall(21, -2.5, 21, 10, wall);
+            BuildDepartment("Research & SEO", 16, new[] { -8.9, -6.6 }, C("#3a78c8"));
+            BuildDepartment("Quality & Release", 21, new[] { -8.9, -6.6 }, C("#8a5ac8"));
+            BuildDepartment("Design & Development", 16, new[] { .3, 2.6, 4.9, 7.2 }, C("#2fa08a"));
+            BuildDepartment("Content", 21, new[] { .3, 2.6, 4.9, 7.2 }, C("#d08a3c"));
+            RoomLabel("RESEARCH & SEO", 18.5, -4.6); RoomLabel("QUALITY & RELEASE", 23.5, -4.6);
+            RoomLabel("DESIGN & DEVELOPMENT", 18.5, 9.5); RoomLabel("CONTENT", 23.5, 9.5);
+        }
+        void BuildDepartment(string name, double x1, double[] rows, Color accent) {
+            var spots = new List<Spot>();
+            double lane = x1 + 4.4;
+            bool north = rows[0] < -4;
+            // Department sign on the back wall and a plant by the door.
+            Box(x1 + 2.5, 1.0, north ? -9.9 : 9.9, 2.2, .45, .05, accent, 0, true);
+            Plant(x1 + .45, north ? -4.5 : -2.0, .8);
+            foreach (double z in rows) foreach (double cx in new[] { x1 + 1.35, x1 + 3.1 }) {
+                var spot = Desk(cx, z, 0, "type");
+                double aisle = z + 1.5;
+                SetChain(spot, P(cx, aisle), P(lane, aisle), P(lane, HallZ));
+                spots.Add(spot);
+            }
+            departments[name] = spots;
         }
 
         // ---------- self-check (Agentic Studio.exe --scene-test) ----------
@@ -903,8 +955,9 @@ namespace AgenticStudio {
             if (scene.people.Count(p => p.Active) != roles.Length) throw new Exception("Expected one character per agent in the task.");
             if (scene.people.Select(p => p.Name).Distinct().Count() != scene.people.Count) throw new Exception("Agent names are not unique.");
             var planner = scene.people.First(p => p.Role == "planning-agent");
-            if (!scene.desks.Contains(planner.Workstation) || planner.Target != planner.Workstation || Math.Abs(planner.X - planner.Workstation.X) > .01) throw new Exception("The running agent did not start at their workspace desk.");
-            if (scene.people.Where(p => p.Active).Any(p => !scene.desks.Contains(p.Workstation))) throw new Exception("Every agent should work in the workspace.");
+            if (planner.Workstation != scene.meeting[0] || planner.Target != planner.Workstation || Math.Abs(planner.X - planner.Workstation.X) > .01) throw new Exception("The planning agent is not planning in the meeting room.");
+            if (!scene.departments["Content"].Contains(scene.people.First(p => p.Role == "content-agent").Workstation) || !scene.departments["Design & Development"].Contains(scene.people.First(p => p.Role == "development-agent").Workstation) ||
+                !scene.departments["Research & SEO"].Contains(scene.people.First(p => p.Role == "research-agent").Workstation) || !scene.departments["Quality & Release"].Contains(scene.people.First(p => p.Role == "qa-agent").Workstation)) throw new Exception("Agents do not work in their department offices.");
             // A status change makes characters walk: research finishes, content starts.
             tasks[2].Status = "done"; tasks[3].Status = "running"; tasks[1].Status = "done";
             scene.Update(tasks);
@@ -926,11 +979,11 @@ namespace AgenticStudio {
             scene.Rotate(60, 10); if (Math.Abs(Canvas.GetLeft(reviewer.Tag) - tagX) < 1) throw new Exception("Name tags did not follow the camera.");
             scene.SetZoom(100); if (Math.Abs(scene.ZoomPercent - 300) > .001) throw new Exception("Upper zoom limit failed.");
             scene.SetZoom(.01); if (Math.Abs(scene.ZoomPercent - 60) > .001) throw new Exception("Lower zoom limit failed.");
-            scene.MoveView(400, 300); if (scene.pan.Length < 1) throw new Exception("Moving the view failed.");
-            scene.ResetView(); if (scene.pan.Length > .001 || scene.ZoomPercent != 100) throw new Exception("Reset view failed.");
+            scene.MoveView(400, 300); if ((scene.pan - Home).Length < 1) throw new Exception("Moving the view failed.");
+            scene.ResetView(); if ((scene.pan - Home).Length > .001 || scene.ZoomPercent != 100) throw new Exception("Reset view failed.");
             scene.Update(new List<OfficeTask>());
             if (scene.people.Count(p => p.Active) != CoreTeam.Length || scene.people.Where(p => p.Active).Any(p => p.Status != "idle")) throw new Exception("The idle team was not shown without a task.");
-            return "PASS: 3D office with " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; named agents walk to their workstation and type, rest when done, wave when they need input; monitors light up; selection card, camera follow tags, zoom limits, pan and reset. No job files were changed.";
+            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; named agents walk to their workstation and type, rest when done, wave when they need input; monitors light up; selection card, camera follow tags, zoom limits, pan and reset. No job files were changed.";
         }
     }
 }
