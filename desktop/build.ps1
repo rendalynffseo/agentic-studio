@@ -29,6 +29,8 @@ $arguments += (Join-Path $PSScriptRoot 'SchemaTools.cs')
 $arguments += (Join-Path $PSScriptRoot 'WidgetGallery.cs')
 $arguments += (Join-Path $PSScriptRoot 'Prerequisites.cs')
 $arguments += (Join-Path $PSScriptRoot 'Office.cs')
+$arguments += (Join-Path $PSScriptRoot 'OfficeLife.cs')
+$arguments += (Join-Path $PSScriptRoot 'OfficeEdit.cs')
 & $compiler $arguments
 if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed.' }
 Write-Output ('Built: ' + (Join-Path $projectRoot $OutputName))

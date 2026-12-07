@@ -79,11 +79,12 @@ namespace AgenticStudio {
             var mapTitle = T("Office", 34, Ink);
             mapTitle.FontFamily = new FontFamily("Georgia");
             heading.Children.Add(mapTitle);
-            var mapHint = T("Your AI team at work. Click a person to see their task. Drag to rotate, right-drag to move, scroll to zoom, or drag the Camera onto an agent or room.", 13, Muted);
+            var mapHint = T("Your AI team at work. Click a person to see their task. Drag people or furniture to move them, drag the floor to rotate, right-drag to pan, scroll to zoom, or drag the Camera onto an agent or room.", 13, Muted);
             mapHint.Margin = new Thickness(0, 8, 0, 14);
             heading.Children.Add(mapHint);
             office = new OfficeScene();
             office.ShowAgentCard = false;   // the agent's task opens in the task panel instead
+            office.LayoutFile = Path.Combine(Data.Root, "desktop", "office-layout.json");   // moved furniture and panels
             office.AgentSelected += delegate(string role) {
                 selectedAgent = role; filter = "all";
                 OpenPanel(role == "" ? (panelMode == "agent" ? "" : panelMode) : "agent");

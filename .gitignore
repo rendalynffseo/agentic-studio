@@ -13,6 +13,7 @@ desktop/content-ui-test-result.txt
 desktop/publishing-test-result.txt
 desktop/worker-settings.json
 desktop/homepage-draft-settings.json
+desktop/office-layout.json
 desktop/worker-runtime.lock
 desktop/worker-control.json
 desktop/worker-smoke-brief.json

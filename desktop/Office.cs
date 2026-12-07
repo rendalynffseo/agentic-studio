@@ -20,10 +20,10 @@ namespace AgenticStudio {
     // research lab, lounge, open workspace) with one named character per AI agent. Characters walk to
     // their workstation and type while their step runs, wait in the lounge, take a break when done,
     // and stand and wave when a step needs the user's input. Click a character or its name tag.
-    public class OfficeScene : Grid {
+    public partial class OfficeScene : Grid {
         sealed class Spot {
             public double X, Z, Facing; public string Pose = "stand"; public Point[] Chain;
-            public SolidColorBrush ScreenColor, ScreenGlow; public Spot Alert;
+            public SolidColorBrush ScreenColor, ScreenGlow; public Spot Alert, Visit; public RadialGradientBrush Pool; public bool Busy;
         }
         sealed class WayPoint { public Point P; public bool Hall; public WayPoint(Point p, bool hall) { P = p; Hall = hall; } }
         sealed class Person {
@@ -41,6 +41,10 @@ namespace AgenticStudio {
             public readonly ScaleTransform3D RingScale = new ScaleTransform3D(1, 1, 1);
             public Button Tag; public TextBlock TagName, TagLine; public Ellipse TagDot;
             public string CurrentPose = "stand";
+            // Staff (guard, manager) are not workflow agents: they follow their own routine.
+            public bool Staff, Arrived, Carried, Held; public double DwellUntil, NextDwell, HoldUntil; public string StaffLine = "", ArriveLine = ""; public int Route; public Person Visiting; public Color TagColor;
+            public readonly Model3DGroup Body = new Model3DGroup();
+            public readonly ScaleTransform3D EyeScale = new ScaleTransform3D(1, 1, 1, 0, 1.68, .136);
         }
         static AxisAngleRotation3D Axis(double x, double y, double z) { return new AxisAngleRotation3D(new Vector3D(x, y, z), 0); }
 
@@ -90,7 +94,7 @@ namespace AgenticStudio {
         Vector3D pan = Home;
         Point downPoint, lastPoint; bool pressed, dragging, panning, firstUpdate = true;
         Person selected, following;
-        bool jobStarted;                                   // a step has run, so the whole team is at their desks
+        bool jobStarted; IList<OfficeTask> lastTasks = new List<OfficeTask>();                                   // a step has run, so the whole team is at their desks
         readonly Random roamer = new Random(11);
         // Rooms the camera can be dropped into: name and floor rectangle (x, z, width, depth).
         static readonly Tuple<string, Rect>[] Rooms = {
@@ -102,7 +106,7 @@ namespace AgenticStudio {
             Tuple.Create("Quality & Release", new Rect(21, -10, 5, 6)), Tuple.Create("Design & Development", new Rect(16, -2.5, 5, 12.5)),
             Tuple.Create("Content", new Rect(21, -2.5, 5, 12.5)) };
         public static IEnumerable<string> RoomNames { get { return Rooms.Select(r => r.Item1); } }
-        readonly Border cameraPin = new Border(), cameraGhost = new Border();
+        readonly Border cameraPin = new Border(), cameraGhost = new Border(), cameraGrip = new Border();
         readonly TextBlock cameraGhostText = new TextBlock();
         bool placingCamera; Point cameraDown;
         public string CameraView { get; private set; }   // "Following Riley", "Meeting room", or "" for the normal view
@@ -121,11 +125,12 @@ namespace AgenticStudio {
             System.Windows.Automation.AutomationProperties.SetName(this, "Interactive 3D office. Drag to rotate, right-drag to move, scroll to zoom.");
             Background = new RadialGradientBrush(C("#33402c"), C("#1c2219"));
             viewport.Camera = camera; viewport.IsHitTestVisible = true;
-            world.Children.Add(new AmbientLight(C("#77706a")));
-            world.Children.Add(new DirectionalLight(C("#fff0d6"), new Vector3D(-.45, -1, -.55)));
-            world.Children.Add(new DirectionalLight(C("#4a5262"), new Vector3D(.6, -.35, .8)));
+            BuildLights();
+            // Draw order matters for the see-through layers: floor shadows over the floors, then people, then light pools.
             var visual = new ModelVisual3D { Content = world }; viewport.Children.Add(visual);
+            viewport.Children.Add(new ModelVisual3D { Content = floorShadows });
             var people3d = new ModelVisual3D { Content = crowd }; viewport.Children.Add(people3d);
+            viewport.Children.Add(new ModelVisual3D { Content = glows });
             Children.Add(viewport); Children.Add(overlay);
             BuildCard(); Children.Add(card);
             BuildCameraPin(); CameraView = "";
@@ -135,11 +140,12 @@ namespace AgenticStudio {
                 var model = new GeometryModel3D(pair.Value, materials[pair.Key]); model.Freeze(); world.Children.Add(model);
             }
             batches.Clear();
+            AttachNearbySpots(); BuildCars(); CreateStaff(); UpdateLighting();
             SizeChanged += delegate { UpdateCamera(); };
             Loaded += delegate { UpdateCamera(); clock.Start(); last = clock.Elapsed.TotalSeconds; timer.Start(); };
             Unloaded += delegate { timer.Stop(); clock.Stop(); };
             timer.Tick += delegate { Tick(); };
-            LostMouseCapture += delegate { pressed = dragging = false; Cursor = null; EndCameraDrag(); };
+            LostMouseCapture += delegate { pressed = dragging = false; Cursor = null; EndCameraDrag(); DragUp(); };
             UpdateCamera();
         }
 
@@ -147,10 +153,12 @@ namespace AgenticStudio {
 
         // ---------- public API ----------
         public void Update(IList<OfficeTask> tasks) {
+            lastTasks = tasks;
             jobStarted = tasks.Any(t => t.Status == "running" || t.Status == "done" || t.Status == "failed");
             var roles = tasks.Count == 0 ? CoreTeam.ToList() : tasks.Select(t => t.Role).Where(r => !String.IsNullOrEmpty(r)).Distinct().ToList();
             foreach (var role in roles) if (!people.Any(p => p.Role == role)) Create(role);
             foreach (var person in people) {
+                if (person.Staff) continue;
                 bool active = roles.Contains(person.Role);
                 if (active != person.Active) {
                     person.Active = active;
@@ -174,10 +182,8 @@ namespace AgenticStudio {
             foreach (var spot in desks.Concat(ops).Concat(meeting).Concat(departments.Values.SelectMany(d => d)).Concat(new[] { exec, lab, reception })) {
                 bool on = people.Any(p => p.Active && p.Workstation == spot && (p.Status == "running" || p.Status == "failed"));
                 bool busy = people.Any(p => p.Active && p.Workstation == spot && p.Status == "running");
-                if (spot.ScreenColor != null) {
-                    spot.ScreenColor.Color = on ? C(busy ? "#2f6fd0" : "#9a6a1e") : C("#151a20");
-                    spot.ScreenGlow.Color = on ? C(busy ? "#5aa8ff" : "#ffb84a") : Colors.Transparent;
-                }
+                if (spot == exec && ManagerAtDesk()) on = busy = true;
+                LightScreen(spot, on, busy);
             }
             foreach (var person in people) RefreshTag(person);
             if (selected != null && !selected.Active) Select(null, true); else ShowCard();
@@ -265,7 +271,7 @@ namespace AgenticStudio {
         bool AtDesk(Person p) { return p.Status == "running" || p.Status == "failed" || (jobStarted && p.Status == "pending"); }
         List<Spot> RoamSpots { get { return breakRoom.Concat(lounge).ToList(); } }
         void AssignSpots() {
-            var active = people.Where(p => p.Active).ToList();
+            var active = people.Where(p => p.Active && !p.Staff).ToList();
             var taken = new HashSet<Spot>();
             Func<Person, List<Spot>> poolFor = p => p.Status == "done" ? RoamSpots : lounge;
             // Keep people where they are when their spot still fits, so a status change moves only the people it affects.
@@ -281,12 +287,13 @@ namespace AgenticStudio {
             }
             foreach (var p in active) {
                 var spot = p.Status == "failed" ? p.Workstation.Alert : AtDesk(p) ? p.Workstation : p.Idle;
+                if (p.Held || p.Carried) continue;   // put down by the user: they go back when their pause ends
                 SendTo(p, spot, firstUpdate || p.Target == null);
             }
         }
         // A finished agent moves to another free break or lounge spot every so often.
         void Roam(Person p) {
-            if (p.Status != "done" || p.Path.Count > 0 || time < p.RoamAt) return;
+            if (p.Status != "done" || p.Held || p.Carried || p.Path.Count > 0 || time < p.RoamAt) return;
             p.RoamAt = time + 12 + roamer.NextDouble() * 14;
             var taken = new HashSet<Spot>(people.Where(x => x.Active && x != p).SelectMany(x => new[] { x.Target, x.Idle }).Where(x => x != null));
             var free = RoamSpots.Where(x => !taken.Contains(x) && x != p.Target).ToList();
@@ -310,6 +317,7 @@ namespace AgenticStudio {
         }
         void Tick() {
             double now = clock.Elapsed.TotalSeconds, dt = Math.Min(.1, Math.Max(0, now - last)); last = now;
+            if (now - lightingCheckedAt > 20) { lightingCheckedAt = now; UpdateLighting(); }
             var window = Window.GetWindow(this);
             if (!IsVisible || (window != null && window.WindowState == WindowState.Minimized)) return;
             if (MotionEnabled) Step(dt);
@@ -320,6 +328,8 @@ namespace AgenticStudio {
             time += dt;
             foreach (var p in people) {
                 if (!p.Active) continue;
+                if (p.Carried) { Apply(p, "carried"); continue; }
+                if (p.Held && time >= p.HoldUntil) ReleaseHeld(p);
                 if (p.Path.Count > 0) {
                     var w = p.Path[0]; double dx = w.P.X - p.X, dz = w.P.Y - p.Z, d = Math.Sqrt(dx * dx + dz * dz), step = 2.1 * dt;
                     if (d > .001) p.Heading = TurnToward(p.Heading, Math.Atan2(dx, dz) * 180 / Math.PI, 720 * dt);
@@ -333,6 +343,7 @@ namespace AgenticStudio {
                     Roam(p);
                 }
             }
+            StaffStep(); MoveCars(dt); Animate();
         }
         static double TurnToward(double current, double goal, double max) {
             double diff = ((goal - current) % 360 + 540) % 360 - 180;
@@ -350,19 +361,23 @@ namespace AgenticStudio {
                 case "paddle": ra = -62 + Math.Sin(t * 5.5) * 34; la = -22; lift = Math.Abs(Math.Sin(t * 5.5)) * .05; break;
                 case "play": la = -60 + Math.Sin(t * 9) * 6; ra = -60 + Math.Sin(t * 9 + 2) * 6; head = Math.Sin(t * 1.5) * 5; break;
                 case "alert": ra = -160 + Math.Sin(t * 6) * 16; la = -8; lift = Math.Abs(Math.Sin(t * 3)) * .06; break;
+                case "guard": la = ra = 24; head = Math.Sin(t * .4) * 38; break;
+                case "carried": lift = .55 + Math.Sin(t * 3) * .04; lt = 12 * Math.Sin(t * 5); rt = -12 * Math.Sin(t * 5); ls = rs = 25; la = ra = -150 + Math.Sin(t * 4) * 12; head = Math.Sin(t * 2) * 15; break;
                 default: la = Math.Sin(t * 1.3) * 3; ra = -Math.Sin(t * 1.3) * 3; head = Math.Sin(t * .5) * 26; break;
             }
+            if (pose != "walk") lift += Math.Sin(t * 2.1) * .006;          // breathing
+            p.EyeScale.ScaleY = (t * .9 + p.Seed * 3) % 4.3 < .13 ? .12 : 1;  // blinking
             p.CurrentPose = pose; p.Lift = lift;
             p.Move.OffsetX = p.X; p.Move.OffsetZ = p.Z; p.Raise.OffsetY = lift; p.Turn.Angle = p.Heading;
             p.LeftThigh.Angle = lt; p.RightThigh.Angle = rt; p.LeftShin.Angle = ls; p.RightShin.Angle = rs;
             p.LeftArm.Angle = la; p.RightArm.Angle = ra; p.HeadTurn.Angle = head;
         }
 
-        void BuildPerson(Person p, Color shirt, Color hair, Color skin, Color pants, bool longHair) {
-            target = p.Root; building = p;
+        void BuildPerson(Person p, Color shirt, Color hair, Color skin, Color pants, bool longHair, string outfit = "") {
+            target = p.Body; building = p;
             var ring = new MeshGeometry3D(); AddCylinder(ring, 0, .012, 0, .46, .02, 28); ring.Freeze();
             var ringMaterial = new MaterialGroup(); ringMaterial.Children.Add(new DiffuseMaterial(p.RingColor)); ringMaterial.Children.Add(new EmissiveMaterial(p.RingGlow));
-            p.Root.Children.Add(new GeometryModel3D(ring, ringMaterial) { Transform = p.RingScale });
+            p.Body.Children.Add(new GeometryModel3D(ring, ringMaterial) { Transform = p.RingScale });
             Color shoe = C("#211c18"), eye = C("#1d1612");
             foreach (int side in new[] { -1, 1 }) {
                 var thigh = new Model3DGroup(); var shin = new Model3DGroup();
@@ -371,28 +386,34 @@ namespace AgenticStudio {
                 shin.Transform = new RotateTransform3D(side < 0 ? p.LeftShin : p.RightShin, new Point3D(side * .1, .46, 0));
                 thigh.Children.Add(shin);
                 thigh.Transform = new RotateTransform3D(side < 0 ? p.LeftThigh : p.RightThigh, new Point3D(side * .1, .9, 0));
-                p.Root.Children.Add(thigh);
+                p.Body.Children.Add(thigh);
                 var arm = new Model3DGroup(); target = arm;
                 Box(side * .285, 1.29, 0, .12, .31, .14, shirt); Box(side * .285, 1.02, 0, .1, .25, .11, skin); Box(side * .285, .86, .01, .1, .08, .11, skin);
                 arm.Transform = new RotateTransform3D(side < 0 ? p.LeftArm : p.RightArm, new Point3D(side * .285, 1.44, 0));
-                p.Root.Children.Add(arm);
+                p.Body.Children.Add(arm);
             }
-            target = p.Root;
+            target = p.Body;
             Box(0, .94, 0, .4, .1, .22, pants);
             Box(0, 1.2, 0, .44, .56, .25, shirt);
             Box(0, 1.5, 0, .1, .06, .1, skin);
             var head = new Model3DGroup(); target = head;
             Box(0, 1.66, 0, .27, .29, .27, skin);
+            var eyes = new Model3DGroup(); target = eyes;
             Box(-.065, 1.68, .136, .045, .045, .01, eye); Box(.065, 1.68, .136, .045, .045, .01, eye);
+            eyes.Transform = p.EyeScale; head.Children.Add(eyes); target = head;
             Box(0, 1.60, .136, .08, .02, .01, C("#9a5a4a"));
             Box(0, 1.83, -.01, .3, .07, .3, hair);
             Box(0, longHair ? 1.6 : 1.72, -.125, .3, longHair ? .42 : .2, .07, hair);
             Box(-.142, 1.74, -.02, .03, .14, .24, hair); Box(.142, 1.74, -.02, .03, .14, .24, hair);
+            Outfit(p, outfit, head);
             head.Transform = new RotateTransform3D(p.HeadTurn, new Point3D(0, 1.6, 0));
-            p.Root.Children.Add(head);
+            p.Body.Children.Add(head);
             var group = new Transform3DGroup();
-            group.Children.Add(new RotateTransform3D(p.Turn)); group.Children.Add(p.Raise); group.Children.Add(p.Move);
-            p.Root.Transform = group;
+            group.Children.Add(new RotateTransform3D(p.Turn)); group.Children.Add(p.Raise);
+            p.Body.Transform = group;
+            p.Root.Children.Add(p.Body);
+            Decal(p.Root, 0, 0, .9, .9, 0, shadowMaterial, .026);   // soft contact shadow; stays on the floor when sitting
+            p.Root.Transform = p.Move;
             target = null; building = null;
         }
 
@@ -407,9 +428,20 @@ namespace AgenticStudio {
                 BorderThickness = new Thickness(1), Padding = new Thickness(7, 3, 9, 4), Cursor = Cursors.Hand, Template = PillTemplate(), Visibility = Visibility.Collapsed };
             System.Windows.Automation.AutomationProperties.SetName(tag, p.Name + ", " + p.JobTitle);
             tag.Click += delegate { Select(p, false); };
+            // Dragging a name tag picks the person up, like dragging the person.
+            Point? tagDown = null;
+            tag.PreviewMouseLeftButtonDown += (sender, e) => { tagDown = e.GetPosition(this); };
+            tag.PreviewMouseLeftButtonUp += delegate { tagDown = null; };
+            tag.PreviewMouseMove += (sender, e) => {
+                if (tagDown == null || e.LeftButton != MouseButtonState.Pressed || carried != null) return;
+                var at = e.GetPosition(this); if ((at - tagDown.Value).Length < 5) return;
+                tagDown = null; pressed = true; dragging = true; panning = false; downPoint = at;
+                CaptureMouse(); StartCarry(p); MoveCarried(at); e.Handled = true;
+            };
             p.Tag = tag; overlay.Children.Add(tag);
         }
         void RefreshTag(Person p) {
+            if (p.Staff) { RefreshStaffTag(p); return; }
             string s = p.Status;
             p.TagDot.Fill = new SolidColorBrush(StatusColor(s));
             p.TagLine.Text = s == "running" ? "Working: " + p.TaskTitle : s == "failed" ? "Needs your input" : s == "pending" ? "Waiting for a turn" : s == "done" ? "Done - on a break" : p.JobTitle;
@@ -429,6 +461,7 @@ namespace AgenticStudio {
             return status == "running" ? "Working on this step now" : status == "failed" ? "Needs your input" : status == "pending" ? "Waiting for a turn" : status == "done" ? "Finished - taking a break" : "Ready when you start a website";
         }
         void Select(Person p, bool quiet) {
+            if (p != null && p.Staff) { FocusAgent(p); return; }   // staff have no task: clicking follows them
             var previous = selected; selected = p;
             if (previous != null) RefreshTag(previous);
             if (p != null) RefreshTag(p);
@@ -464,7 +497,7 @@ namespace AgenticStudio {
             actions.Children.Add(details); actions.Children.Add(follow); stack.Children.Add(actions);
             card.Child = stack; card.Width = 300; card.Padding = new Thickness(14, 10, 14, 12); card.Margin = new Thickness(12);
             card.Background = new SolidColorBrush(Color.FromArgb(235, 36, 33, 27)); card.BorderBrush = new SolidColorBrush(C("#d6ab62")); card.BorderThickness = new Thickness(1);
-            card.CornerRadius = new CornerRadius(6); card.HorizontalAlignment = HorizontalAlignment.Left; card.VerticalAlignment = VerticalAlignment.Bottom; card.Visibility = Visibility.Collapsed;
+            card.CornerRadius = new CornerRadius(6); card.Cursor = Cursors.SizeAll; card.ToolTip = "Drag to move this card"; card.HorizontalAlignment = HorizontalAlignment.Left; card.VerticalAlignment = VerticalAlignment.Bottom; card.Visibility = Visibility.Collapsed;
             System.Windows.Automation.AutomationProperties.SetAutomationId(card, "OfficeAgentCard");
         }
         Button CardButton(string text, Action action) {
@@ -547,18 +580,22 @@ namespace AgenticStudio {
         }
         protected override void OnMouseDown(MouseButtonEventArgs e) {
             base.OnMouseDown(e);
-            if (FromButton(e.OriginalSource) || card.IsMouseOver || placingCamera) return;
+            if (FromButton(e.OriginalSource) || placingCamera) return;
+            if (e.ChangedButton == MouseButton.Left && (cameraGrip.IsMouseOver || card.IsMouseOver)) { StartPanelMove(cameraGrip.IsMouseOver ? cameraPin : (FrameworkElement)card, e.GetPosition(this)); e.Handled = true; return; }
+            if (card.IsMouseOver) return;
             if (cameraPin.IsMouseOver && e.ChangedButton == MouseButton.Left) { StartCameraDrag(e.GetPosition(this)); e.Handled = true; return; }
             Focus();
             if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2) { ResetView(); e.Handled = true; return; }
             pressed = true; dragging = false; panning = e.ChangedButton != MouseButton.Left || (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             downPoint = lastPoint = e.GetPosition(this); CaptureMouse(); e.Handled = true;
+            DragDown(downPoint, e.ChangedButton == MouseButton.Left && !panning);
         }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             var point = e.GetPosition(this);
             if (placingCamera) { MoveCameraGhost(point); e.Handled = true; return; }
-            if (!pressed) { Cursor = HitPerson(point) != null ? Cursors.Hand : null; return; }
+            if (DragMove(point)) { e.Handled = true; return; }
+            if (!pressed) { Cursor = HitPerson(point) != null ? Cursors.Hand : cameraGrip.IsMouseOver || card.IsMouseOver ? null : HitObject(point) != null ? Cursors.SizeAll : null; return; }
             if (!dragging && (point - downPoint).Length < 4) return;
             dragging = true; Cursor = panning ? Cursors.SizeAll : Cursors.ScrollAll;
             var delta = point - lastPoint; lastPoint = point;
@@ -573,6 +610,7 @@ namespace AgenticStudio {
                 if (moved) PlaceCamera(at); else ShowCameraMenu();
                 e.Handled = true; return;
             }
+            if (DragUp()) { pressed = dragging = false; if (IsMouseCaptured) ReleaseMouseCapture(); e.Handled = true; return; }
             if (!pressed) return;
             bool click = !dragging && e.ChangedButton == MouseButton.Left;
             pressed = dragging = false; ReleaseMouseCapture(); Cursor = null;
@@ -600,6 +638,9 @@ namespace AgenticStudio {
         // ---------- camera pin: drag it onto an agent or a room ----------
         void BuildCameraPin() {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
+            cameraGrip.Child = new TextBlock { Text = "\uE76F", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = new SolidColorBrush(C("#6b5a38")), VerticalAlignment = VerticalAlignment.Center };
+            cameraGrip.Background = Brushes.Transparent; cameraGrip.Padding = new Thickness(0, 4, 8, 4); cameraGrip.Cursor = Cursors.SizeAll; cameraGrip.ToolTip = "Drag to move the Camera pin";
+            row.Children.Add(cameraGrip);
             row.Children.Add(new TextBlock { Text = "\uE714", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 15, Foreground = new SolidColorBrush(C("#242820")), VerticalAlignment = VerticalAlignment.Center });
             var words = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
             words.Children.Add(new TextBlock { Text = "Camera", FontWeight = FontWeights.SemiBold, FontSize = 12, Foreground = new SolidColorBrush(C("#242820")) });
@@ -677,7 +718,13 @@ namespace AgenticStudio {
             var agentsItem = new MenuItem { Header = "Follow an agent" };
             foreach (var p in people.Where(x => x.Active).OrderBy(x => x.Name)) { var who = p; var item = new MenuItem { Header = who.Name + "  ·  " + who.JobTitle }; item.Click += delegate { FocusAgent(who); }; agentsItem.Items.Add(item); }
             var reset = new MenuItem { Header = "Back to the whole office" }; reset.Click += delegate { ResetView(); };
-            menu.Items.Add(roomsItem); menu.Items.Add(agentsItem); menu.Items.Add(new Separator()); menu.Items.Add(reset);
+            var furniture = new MenuItem { Header = "Put the furniture back" }; furniture.Click += delegate { ResetLayout(); };
+            var lighting = new MenuItem { Header = "Lighting" };
+            foreach (var mode in new[] { new[] { "auto", "Match the time of day" }, new[] { "day", "Daytime" }, new[] { "evening", "Evening" }, new[] { "night", "Night" } }) {
+                string m = mode[0]; var item = new MenuItem { Header = mode[1], IsCheckable = true, IsChecked = LightingMode == m };
+                item.Click += delegate { SetLighting(m); }; lighting.Items.Add(item);
+            }
+            menu.Items.Add(roomsItem); menu.Items.Add(agentsItem); menu.Items.Add(lighting); menu.Items.Add(new Separator()); menu.Items.Add(reset); menu.Items.Add(furniture);
             menu.IsOpen = true;
         }
 
@@ -694,6 +741,7 @@ namespace AgenticStudio {
         }
         MeshGeometry3D MeshFor(Color color, bool glow, out GeometryModel3D model) {
             model = null;
+            if (target == null && currentObject != null) return ObjectMesh(color, glow);
             if (target == null) {
                 string key = color.ToString() + (glow ? "*" : "");
                 MeshGeometry3D mesh;
@@ -810,7 +858,7 @@ namespace AgenticStudio {
             Wall(-16, 3.5, -10, 3.5, wall); Wall(-10, -2.5, -10, 10, wall, 6.5); Wall(0, -2.5, 0, 10, wall, 5.2);
 
             BuildExecutive(); BuildMeeting(); BuildKitchen(); BuildGameRoom(); BuildServerRoom();
-            BuildReception(); BuildLab(); BuildLounge(); BuildWorkspace(); BuildDepartments();
+            BuildReception(); BuildLab(); BuildLounge(); BuildWorkspace(); BuildDepartments(); BuildLightFixtures();
             for (int i = 0; i < 10; i++) overflow.Add(new Spot { X = -8 + i * 1.6, Z = HallZ + (i % 2 == 0 ? -.35 : .35), Facing = i % 2 == 0 ? 0 : 180, Pose = "chat", Chain = new[] { new Point(-8 + i * 1.6, HallZ) } });
 
             RoomLabel("EXECUTIVE OFFICE", -13, -4.6); RoomLabel("MEETING ROOM", -7, -4.6); RoomLabel("KITCHEN", -1, -4.6);
@@ -836,6 +884,7 @@ namespace AgenticStudio {
             }
         }
         Spot Desk(double cx, double cz, double a, string pose = "type") {
+            var piece = BeginObject("desk", cx, cz);
             Color top = C("#d9c7a5"), metal = C("#55595e"), dark = C("#1f2328"), chair = C("#2f3540");
             BoxL(cx, cz, a, 0, .74, 0, 1.5, .05, .75, top);
             foreach (double lx in new[] { -.7, .7 }) BoxL(cx, cz, a, lx, .36, 0, .05, .72, .7, metal);
@@ -845,7 +894,7 @@ namespace AgenticStudio {
             var spot = new Spot { ScreenColor = new SolidColorBrush(C("#151a20")), ScreenGlow = new SolidColorBrush(Colors.Transparent) };
             var screen = new MeshGeometry3D(); var sp = L(cx, cz, a, 0, -.197); AddBox(screen, sp.X, 1.13, sp.Y, .67, .38, .012, a); screen.Freeze();
             var material = new MaterialGroup(); material.Children.Add(new DiffuseMaterial(spot.ScreenColor)); material.Children.Add(new EmissiveMaterial(spot.ScreenGlow));
-            world.Children.Add(new GeometryModel3D(screen, material));
+            AddToScene(new GeometryModel3D(screen, material));
             BoxL(cx, cz, a, 0, .775, .1, .46, .02, .15, C("#c9cdd2")); BoxL(cx, cz, a, .38, .775, .12, .07, .025, .11, C("#c9cdd2"));
             BoxL(cx, cz, a, -.55, .8, -.05, .09, .1, .09, C("#ffffff"));
             BoxL(cx, cz, a, 0, .46, .78, .52, .08, .5, chair); BoxL(cx, cz, a, 0, .8, 1.04, .5, .6, .07, chair);
@@ -853,41 +902,59 @@ namespace AgenticStudio {
             var seat = L(cx, cz, a, 0, .78); var alert = L(cx, cz, a, .78, .62);
             spot.X = seat.X; spot.Z = seat.Y; spot.Facing = a + 180; spot.Pose = pose;
             spot.Alert = new Spot { X = alert.X, Z = alert.Y, Facing = a + 180, Pose = "alert" };
+            var visit = L(cx, cz, a, -.8, .55);
+            spot.Visit = new Spot { X = visit.X, Z = visit.Y, Facing = FaceToward(visit, seat), Pose = "chat" };
+            var front = L(cx, cz, a, 0, .25);
+            spot.Pool = PoolBrush(); Decal(glows, front.X, front.Y, 2.1, 1.7, a, new EmissiveMaterial(spot.Pool), .045);
+            Decal(floorShadows, cx, cz, 1.95, 1.2, a, shadowMaterial, .022);
+            Attach(piece, spot); EndObject(piece);
             return spot;
         }
-        void SetChain(Spot spot, params Point[] chain) { spot.Chain = chain; if (spot.Alert != null) spot.Alert.Chain = chain; }
+        void SetChain(Spot spot, params Point[] chain) { spot.Chain = chain; if (spot.Alert != null) spot.Alert.Chain = chain; if (spot.Visit != null) spot.Visit.Chain = chain; }
         static Point P(double x, double z) { return new Point(x, z); }
         void Chair(double x, double z, double a, Color color) {
+            var piece = BeginObject("chair", x, z);
             BoxL(x, z, a, 0, .45, 0, .46, .07, .46, color); BoxL(x, z, a, 0, .72, -.22, .46, .5, .06, color);
             foreach (double lx in new[] { -.19, .19 }) foreach (double lz in new[] { -.19, .19 }) BoxL(x, z, a, lx, .21, lz, .04, .42, .04, C("#3b3b3b"));
+            EndObject(piece);
         }
         List<Spot> Sofa(double x, double z, double a, double length, Color color) {
+            var piece = BeginObject("sofa", x, z);
             BoxL(x, z, a, 0, .22, 0, length, .4, .85, color); BoxL(x, z, a, 0, .62, -.34, length, .5, .18, Shade(color, -15));
             BoxL(x, z, a, -length / 2, .34, 0, .18, .56, .85, Shade(color, -10)); BoxL(x, z, a, length / 2, .34, 0, .18, .56, .85, Shade(color, -10));
             for (double lx = -length / 2 + .45; lx < length / 2 - .2; lx += .8) BoxL(x, z, a, lx, .46, -.18, .55, .3, .12, Shade(color, 18));
+            Decal(floorShadows, x, z, length + .5, 1.25, a, shadowMaterial, .022);
             var seats = new List<Spot>();
             int count = Math.Max(1, (int)Math.Round(length / .85) - 1);
             for (int i = 0; i < count; i++) { var s = L(x, z, a, -length / 2 + (i + 1) * length / (count + 1), .08); seats.Add(new Spot { X = s.X, Z = s.Y, Facing = a, Pose = "sit" }); }
+            Attach(piece, seats.ToArray()); EndObject(piece);
             return seats;
         }
         void Plant(double x, double z, double scale = 1) {
+            var piece = BeginObject("plant", x, z);
+            Decal(floorShadows, x + .08, z + .08, 1.0 * scale, 1.0 * scale, 0, shadowMaterial, .022);
             Cylinder(x, .2 * scale, z, .22 * scale, .4 * scale, C("#b5653d"), 12);
             Cylinder(x, .72 * scale, z, .36 * scale, .55 * scale, C("#3f7d3a"), 10); Cylinder(x, 1.08 * scale, z, .22 * scale, .35 * scale, C("#4f9446"), 9);
+            EndObject(piece);
         }
         void Tree(double x, double z) {
+            Decal(floorShadows, x + .6, z + .6, 3.6, 3.6, 0, shadowMaterial, -.18);
             Cylinder(x, .6, z, .18, 1.6, C("#6a4a30"), 8);
             Cylinder(x, 2.0, z, 1.25, 1.2, C("#3a6b30"), 12); Cylinder(x, 2.85, z, .85, .8, C("#46803a"), 10);
         }
         void Rug(double x, double z, double w, double d, Color color, double a = 0) { Box(x, .022, z, w, .015, d, color, a); }
         void Shelf(double cx, double cz, double a, double width) {
+            var piece = BeginObject("shelf", cx, cz);
             BoxL(cx, cz, a, 0, .9, 0, width, 1.8, .35, C("#6b4a32"));
             Color[] books = { C("#b04a3a"), C("#3a6ea5"), C("#e0b84a"), C("#4a8a5a"), C("#7a4aa0"), C("#e8e0d0") };
             int n = 0;
             for (int shelf = 0; shelf < 4; shelf++) for (double lx = -width / 2 + .12; lx < width / 2 - .1; lx += .17)
                 BoxL(cx, cz, a, lx, .28 + shelf * .44, .12, .13, .3, .14, books[(n++ * 7 + shelf) % books.Length]);
+            EndObject(piece);
         }
         void Screen(double cx, double y, double cz, double a, double w, double h, Color color) {
-            BoxL(cx, cz, a, 0, y, 0, w + .08, h + .08, .06, C("#16181c")); BoxL(cx, cz, a, 0, y, .035, w, h, .01, color, true);
+            BoxL(cx, cz, a, 0, y, 0, w + .08, h + .08, .06, C("#16181c"));
+            LiveFace(cx, cz, a, 0, y, .035, w, h, .01, .22, color, Shade(color, 40), Shade(color, -30), Mix(color, C("#e8f0ff"), .35));
         }
 
         void BuildExecutive() {
@@ -900,18 +967,23 @@ namespace AgenticStudio {
             Box(-10.4, .45, -7.2, .5, .9, 1.2, C("#5a4030"));
         }
         void BuildMeeting() {
+            var table = BeginObject("meeting-table", -7, -7.3);
+            Decal(floorShadows, -7, -7.3, 4.2, 2.2, 0, shadowMaterial, .022);
             Box(-7, .74, -7.3, 3.4, .06, 1.4, C("#8a5a3a")); Box(-7, .36, -7.3, .3, .72, .9, C("#3a2a20"));
+            EndObject(table);
             foreach (double x in new[] { -8.2, -7.0, -5.8 }) { Chair(x, -8.4, 0, C("#2f3540")); }
             Chair(-9.1, -7.3, 90, C("#2f3540")); Chair(-4.9, -7.3, 270, C("#2f3540"));
             Screen(-7, 1.0, -9.88, 0, 2.6, 1.3, C("#3a78c8"));
             Plant(-4.5, -9.5, .8);
             foreach (var x in new[] { -7.6, -6.4 }) {
+                var seat = BeginObject("meeting-seat", x, -6.2);
                 Chair(x, -6.2, 180, C("#2f3540"));
                 Box(x, .78, -6.85, .4, .02, .28, C("#c9cdd2")); Box(x, .9, -6.98, .4, .25, .02, C("#c9cdd2"));
                 var s = new Spot { X = x, Z = -6.2, Facing = 180, Pose = "type" };
                 s.Alert = new Spot { X = x + .55, Z = -5.9, Facing = 180, Pose = "alert" };
+                var visitAt = P(x + (x < -7 ? -.6 : .6), -5.6); s.Visit = new Spot { X = visitAt.X, Z = visitAt.Y, Facing = FaceToward(visitAt, P(x, -6.2)), Pose = "chat" };
                 SetChain(s, P(x, -5.2), P(-8.8, -5.2), P(-8.8, HallZ));
-                meeting.Add(s);
+                meeting.Add(s); Attach(seat, s); EndObject(seat);
             }
         }
         void BuildKitchen() {
@@ -919,9 +991,11 @@ namespace AgenticStudio {
             Box(1.45, .95, -9.55, .8, 1.9, .7, C("#c8ccd0")); Box(-3.4, 1.05, -9.6, .3, .26, .3, C("#2a2a2a"));
             Box(-1.2, 1.6, -9.85, 3, .6, .2, C("#f2efe8"));
             foreach (var t in new[] { P(-1.5, -6.9), P(.6, -6.9) }) {
+                var piece = BeginObject("table", t.X, t.Y);
                 Cylinder(t.X, .74, t.Y, .48, .05, C("#e8e2d6"), 18); Cylinder(t.X, .37, t.Y, .06, .72, C("#55595e"), 8);
                 Cylinder(t.X - .62, .45, t.Y, .18, .06, C("#c0504d"), 10); Cylinder(t.X + .62, .45, t.Y, .18, .06, C("#c0504d"), 10);
                 Cylinder(t.X, .8, t.Y, .05, .08, C("#ffffff"), 8);
+                EndObject(piece);
             }
             Plant(-3.5, -4.6, .8);
             breakRoom.Add(new Spot { X = -3.2, Z = -8.9, Facing = 180, Pose = "stand", Chain = new[] { P(-3.2, -5.6), P(-2.8, -5.6), P(-2.8, HallZ) } });
@@ -931,12 +1005,15 @@ namespace AgenticStudio {
             }
         }
         void BuildGameRoom() {
+            var pingPong = BeginObject("ping-pong", 5.4, -7.2);
             Box(5.4, .76, -7.2, 2.7, .06, 1.5, C("#1f4f8a")); Box(5.4, .795, -7.2, 2.7, .006, .03, C("#ffffff"));
             Box(5.4, .87, -7.2, .02, .16, 1.6, C("#dddddd"));
             foreach (double lx in new[] { -1.1, 1.1 }) foreach (double lz in new[] { -.6, .6 }) Box(5.4 + lx, .37, -7.2 + lz, .06, .74, .06, C("#333333"));
+            EndObject(pingPong);
             Rug(5.4, -7.2, 4.4, 3, C("#c47b3a"));
             Cylinder(7.3, .22, -9.2, .42, .44, C("#e05a4a"), 14); Cylinder(6.3, .22, -9.4, .42, .44, C("#4aa0e0"), 14);
-            Box(2.6, .9, -9.5, .7, 1.8, .7, C("#2a2440")); Box(2.6, 1.25, -9.14, .5, .4, .02, C("#c050e0"), 0, true);
+            var gameArcade = BeginObject("arcade", 2.6, -9.4);
+            Box(2.6, .9, -9.5, .7, 1.8, .7, C("#2a2440")); LiveFace(2.6, -9.14, 0, 0, 1.25, 0, .5, .4, .02, .9, C("#c050e0"), C("#40c0e0"), C("#e0c040"), C("#e05070")); EndObject(gameArcade);
             breakRoom.Add(new Spot { X = 3.6, Z = -7.2, Facing = 90, Pose = "paddle", Chain = new[] { P(3.6, -5.0), P(3.2, -5.0), P(3.2, HallZ) } });
             breakRoom.Add(new Spot { X = 7.2, Z = -7.2, Facing = 270, Pose = "paddle", Chain = new[] { P(7.2, -5.0), P(3.2, -5.0), P(3.2, HallZ) } });
             breakRoom.Add(new Spot { X = 4.6, Z = -5.4, Facing = 180, Pose = "chat", Chain = new[] { P(4.6, -5.0), P(3.2, -5.0), P(3.2, HallZ) } });
@@ -945,7 +1022,7 @@ namespace AgenticStudio {
         void BuildServerRoom() {
             for (double x = 8.8; x < 15.8; x += .78) {
                 Box(x, .95, -9.45, .7, 1.9, .85, C("#1c1f24"));
-                for (int led = 0; led < 6; led++) Box(x - .2 + led % 3 * .2, .5 + led / 3 * .7, -9.015, .06, .04, .01, led % 2 == 0 ? C("#3cff8a") : C("#4ab0ff"), 0, true);
+                for (int led = 0; led < 6; led++) Led(x - .2 + led % 3 * .2, .5 + led / 3 * .7, -9.015, (int)(x * 7 + led * 3) % 4);
             }
             Screen(12.4, 1.0, -4.15, 180, 3, .9, C("#2a8a6a"));
             foreach (double x in new[] { 10.4, 12.4, 14.4 }) {
@@ -974,11 +1051,14 @@ namespace AgenticStudio {
         void BuildLounge() {
             // Pool tables
             foreach (double z in new[] { 1.2, 5.3 }) {
+                var poolTable = BeginObject("pool-table", -7.7, z);
+                Decal(floorShadows, -7.7, z, 3.2, 2.1, 0, shadowMaterial, .022);
                 Box(-7.7, .45, z, 2.5, .6, 1.4, C("#5a3a22")); Box(-7.7, .77, z, 2.3, .04, 1.2, C("#2f7a4a"));
                 foreach (double lx in new[] { -1.1, 1.1 }) foreach (double lz in new[] { -.55, .55 }) Box(-7.7 + lx, .1, z + lz, .2, .2, .2, C("#3a2616"));
                 Color[] balls = { C("#ffffff"), C("#e8c33a"), C("#c0392b"), C("#2e64b0"), C("#1d1d1d"), C("#8e44ad") };
                 for (int i = 0; i < balls.Length; i++) Cylinder(-8.2 + i % 3 * .3 + (i > 2 ? .4 : 0), .81, z - .2 + i / 3 * .35, .045, .06, balls[i], 8);
                 Box(-7.3, .82, z + .3, 1.2, .025, .025, C("#c9a06a"), 15);
+                EndObject(poolTable);
             }
             // TV corner
             Rug(-1.9, 3.5, 3, 3.4, C("#6a4a7a"));
@@ -996,15 +1076,19 @@ namespace AgenticStudio {
             lounge.Add(new Spot { X = -3.4, Z = -1.3, Facing = 270, Pose = "chat", Chain = new[] { P(-3.4, HallZ) } });
             // Bean bags
             foreach (var b in new[] { new[] { -2.2, 7.6, 150, -2.2 }, new[] { -1.0, 8.6, 200, -1.0 }, new[] { -3.3, 8.9, 165, -2.4 } }) {
+                var bag = BeginObject("bean-bag", b[0], b[1]);
                 Cylinder(b[0] + Math.Sin(b[2] * Math.PI / 180) * -.05, .2, b[1], .45, .4, C(b[0] < -3 ? "#3a8a8a" : b[0] < -1.5 ? "#e0a030" : "#c0504d"), 14);
+                EndObject(bag);
                 var s = new Spot { X = b[0], Z = b[1], Facing = b[2], Pose = "lowsit" };
                 s.Chain = b[3] == b[0] ? new[] { P(b[0], HallZ) } : new[] { P(b[3], b[1]), P(b[3], HallZ) };
                 lounge.Add(s);
             }
             // Arcade machines
             foreach (double z in new[] { 8.0, 9.2 }) {
-                Box(-9.55, .85, z, .6, 1.7, .7, C("#2a2440")); Box(-9.24, 1.2, z, .02, .45, .5, C(z < 9 ? "#e0507a" : "#50c0e0"), 0, true);
+                var arcade = BeginObject("arcade", -9.4, z);
+                Box(-9.55, .85, z, .6, 1.7, .7, C("#2a2440")); LiveFace(-9.24, z, 0, 0, 1.2, 0, .02, .45, .5, .8 + z * .05, C(z < 9 ? "#e0507a" : "#50c0e0"), C("#f0d050"), C("#7050e0"), C("#50e090"));
                 Box(-9.15, .95, z, .25, .06, .6, C("#1a1a1a"));
+                EndObject(arcade);
                 lounge.Add(new Spot { X = -8.75, Z = z, Facing = 270, Pose = "play", Chain = new[] { P(-5, z), P(-5, HallZ) } });
             }
             Plant(-9.5, -2.0, .9); Plant(-.5, -2.0, .9); Plant(-.5, 9.5); Plant(-6.5, 9.5, .8);
@@ -1020,7 +1104,9 @@ namespace AgenticStudio {
                 }
             }
             Screen(8.6, 1.05, -2.35, 0, 3.4, .9, C("#c8763a"));
+            var cooler = BeginObject("cooler", 15.6, 9.4);
             Box(15.6, .6, 9.4, .5, 1.2, .5, C("#d8e4ec")); Cylinder(15.6, 1.35, 9.4, .16, .35, C("#7ab8e0"), 10);
+            EndObject(cooler);
             Plant(15.5, -2.0); Plant(.6, 9.5); Plant(15.5, 5.6, .9); Plant(.6, 3.0, .8);
         }
 
@@ -1081,7 +1167,7 @@ namespace AgenticStudio {
             string[] states = { "done", "running", "failed", "pending", "pending", "pending", "pending" };
             for (int i = 0; i < roles.Length; i++) tasks.Add(new OfficeTask { Role = roles[i], Status = states[i], Title = "Step " + (i + 1), Description = "Test", Group = "work" });
             scene.Update(tasks);
-            if (scene.people.Count(p => p.Active) != roles.Length) throw new Exception("Expected one character per agent in the task.");
+            if (scene.people.Count(p => p.Active && !p.Staff) != roles.Length) throw new Exception("Expected one character per agent in the task.");
             if (scene.people.Select(p => p.Name).Distinct().Count() != scene.people.Count) throw new Exception("Agent names are not unique.");
             var planner = scene.people.First(p => p.Role == "planning-agent");
             if (planner.Workstation != scene.meeting[0] || planner.Target != planner.Workstation || Math.Abs(planner.X - planner.Workstation.X) > .01) throw new Exception("The planning agent is not planning in the meeting room.");
@@ -1107,6 +1193,8 @@ namespace AgenticStudio {
             tasks[5].Status = "failed"; scene.Update(tasks); for (int i = 0; i < 1200; i++) scene.Step(1 / 30.0);
             var reviewer = scene.people.First(p => p.Role == "qa-agent");
             if (reviewer.CurrentPose != "alert" || reviewer.Target != reviewer.Workstation.Alert) throw new Exception("An agent that needs input is not waving at their desk.");
+            CheckLife(scene);
+            CheckDragging(scene);
             string chosen = null; scene.AgentSelected += role => chosen = role;
             scene.Select(reviewer, false);
             if (chosen != "qa-agent" || scene.card.Visibility != Visibility.Visible || scene.cardName.Text != reviewer.Name) throw new Exception("Selecting an agent did not show their card.");
@@ -1129,10 +1217,10 @@ namespace AgenticStudio {
             // Before any step has started the team waits in the lounge.
             var fresh = roles.Select(r => new OfficeTask { Role = r, Status = "pending", Title = "Step", Group = "work" }).ToList();
             scene.Update(fresh);
-            if (scene.people.Where(p => p.Active).Any(p => !scene.lounge.Contains(p.Target))) throw new Exception("Agents left the lounge before the task started.");
+            if (scene.people.Where(p => p.Active && !p.Staff).Any(p => !scene.lounge.Contains(p.Target))) throw new Exception("Agents left the lounge before the task started.");
             scene.Update(new List<OfficeTask>());
-            if (scene.people.Count(p => p.Active) != CoreTeam.Length || scene.people.Where(p => p.Active).Any(p => p.Status != "idle")) throw new Exception("The idle team was not shown without a task.");
-            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; once the task starts every agent sits at their desk, the current one types, finished agents wander the break rooms, wave when they need input; monitors light up; selection card, camera pin onto rooms and agents, tags follow the camera, zoom limits, pan and reset. No job files were changed.";
+            if (scene.people.Count(p => p.Active && !p.Staff) != CoreTeam.Length || scene.people.Where(p => p.Active && !p.Staff).Any(p => p.Status != "idle")) throw new Exception("The idle team was not shown without a task.");
+            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; once the task starts every agent sits at their desk, the current one types, finished agents wander the break rooms, wave when they need input; monitors light up; drag people, furniture (saved layout) and panels; a guard on patrol and a manager checking on working agents, time-of-day lighting with lamps, shadows, live screens, blinking server lights and street traffic; selection card, camera pin onto rooms and agents, tags follow the camera, zoom limits, pan and reset. No job files were changed.";
         }
     }
 }
