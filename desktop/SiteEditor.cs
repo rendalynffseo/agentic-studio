@@ -227,6 +227,9 @@ namespace AgenticStudio
             var callToAction=makeButton("Call-to-action button",OpenCtaWidget);
             callToAction.Margin=new Thickness(8,0,0,4);
             bannerTools.Children.Add(callToAction);
+            var siteButtons=makeButton("Menu & header buttons",OpenSiteButtons);
+            siteButtons.Margin=new Thickness(8,0,0,4);
+            bannerTools.Children.Add(siteButtons);
             var branding=makeButton("Site logo & favicon",OpenSiteBranding);
             branding.Margin=new Thickness(8,0,0,4);
             bannerTools.Children.Add(branding);
@@ -2115,6 +2118,95 @@ namespace AgenticStudio
             }));
             actions.Children.Add(makeButton("Cancel",dialog.Close));
             panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        // A button in the navigation menu and/or the site header, saved on every page.
+        void OpenSiteButtons() {
+            if(file==null||!IsPage(file)) { status.Text="Choose a website page first.";return; }
+            StackPanel panel;
+            var dialog=CreateWidgetDialog("Menu & header buttons · all pages",out panel);
+            panel.Children.Add(new TextBlock{Text="Menu & header buttons",FontSize=20,Foreground=Brushes.Wheat,Margin=new Thickness(0,0,0,6)});
+            panel.Children.Add(new TextBlock{Text="Add a button such as \"Sign up\" or \"Contact us\". It is saved on every page. You can have one in the navigation menu and one in the header.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)});
+            var place=WidgetChoice(panel,"Where to show it",0,"Navigation menu (after the menu links)","Header (right side, always visible on phones too)");
+            var text=WidgetText(panel,"Button text","");
+            var link=WidgetText(panel,"Where it goes (a page like /contact/ or a full https:// address)","");
+            var style=WidgetChoice(panel,"Style",0,"Filled","Outline");
+            var color=WidgetText(panel,"Button color (hex)","#F3C34B");
+            var swatches=new WrapPanel{Margin=new Thickness(0,0,0,8)};
+            foreach(var option in new[]{new[]{"Gold","#F3C34B"},new[]{"Green","#1F9D55"},new[]{"Blue","#1D5FD1"},new[]{"Red","#C0262D"},new[]{"Dark","#101217"},new[]{"White","#FFFFFF"}}) {
+                string hex=option[1];
+                var swatch=makeButton(option[0],delegate { color.Text=hex; });
+                swatch.Background=(Brush)new BrushConverter().ConvertFromString(hex);
+                swatch.Foreground=(Brush)new BrushConverter().ConvertFromString(SitePageField.MenuInk(hex));
+                swatch.Margin=new Thickness(0,0,6,4);
+                swatches.Children.Add(swatch);
+            }
+            panel.Children.Add(swatches);
+            var newTab=new CheckBox{Content="Open in a new tab",Foreground=Foreground,Margin=new Thickness(0,2,0,4)};
+            var sponsored=new CheckBox{Content="Affiliate or sponsored link (adds rel=\"sponsored nofollow\")",Foreground=Foreground,Margin=new Thickness(0,0,0,8)};
+            panel.Children.Add(newTab);panel.Children.Add(sponsored);
+            panel.Children.Add(new TextBlock{Text="Preview",FontWeight=FontWeights.SemiBold,Foreground=Brushes.Wheat});
+            var sampleText=new TextBlock{FontWeight=FontWeights.Bold,FontSize=14};
+            var sample=new Border{Child=sampleText,CornerRadius=new CornerRadius(18),Padding=new Thickness(18,7,18,8),BorderThickness=new Thickness(2),HorizontalAlignment=HorizontalAlignment.Left};
+            var stage=new Border{Child=sample,Background=new SolidColorBrush(Color.FromRgb(16,18,23)),Padding=new Thickness(14),CornerRadius=new CornerRadius(5),Margin=new Thickness(0,4,0,8)};
+            panel.Children.Add(stage);
+            var feedback=new TextBlock{TextWrapping=TextWrapping.Wrap,Foreground=Brushes.Wheat,Margin=new Thickness(0,0,0,8)};
+            panel.Children.Add(feedback);
+            var actions=new WrapPanel();
+            panel.Children.Add(actions);
+            Func<string> key=()=>place.SelectedIndex==1?"header":"menu";
+            Func<SiteButton> value=()=>new SiteButton{text=text.Text.Trim(),link=link.Text.Trim(),color=color.Text.Trim(),outline=style.SelectedIndex==1,newTab=newTab.IsChecked==true,sponsored=sponsored.IsChecked==true};
+            Button remove=null;
+            Action preview=delegate {
+                string hex=SitePageField.IsMenuColor(color.Text.Trim())?color.Text.Trim():"#F3C34B";
+                var brush=(Brush)new BrushConverter().ConvertFromString(hex);
+                sampleText.Text=text.Text.Trim()==""?"Button text":text.Text.Trim();
+                sample.BorderBrush=brush;
+                sample.Background=style.SelectedIndex==1?Brushes.Transparent:brush;
+                sampleText.Foreground=style.SelectedIndex==1?brush:(Brush)new BrushConverter().ConvertFromString(SitePageField.MenuInk(hex));
+            };
+            Action load=delegate {
+                var existing=SitePageField.ReadSiteButton(EditedText(),key());
+                text.Text=existing!=null?existing.text:(key()=="header"?"Sign up":"Contact us");
+                link.Text=existing!=null?existing.link:"";
+                color.Text=existing!=null&&SitePageField.IsMenuColor(existing.color)?existing.color:"#F3C34B";
+                style.SelectedIndex=existing!=null&&existing.outline?1:0;
+                newTab.IsChecked=existing!=null&&existing.newTab;
+                sponsored.IsChecked=existing!=null&&existing.sponsored;
+                if(remove!=null)remove.IsEnabled=existing!=null;
+                feedback.Text=existing!=null?"This page already has a "+(key()=="header"?"header":"menu")+" button. Change it or remove it.":"";
+                preview();
+            };
+            text.TextChanged+=delegate { preview(); };
+            color.TextChanged+=delegate { preview(); };
+            style.SelectionChanged+=delegate { preview(); };
+            place.SelectionChanged+=delegate { load(); };
+            actions.Children.Add(makeButton("Save on all pages",delegate {
+                var button=value();
+                try { SitePageField.SiteButtonMarkup(button,key()); }
+                catch(InvalidOperationException error) { feedback.Text=error.Message; return; }
+                if(!SitePageField.IsMenuColor(button.color)) { feedback.Text="Enter a color such as #F3C34B, or pick one above."; return; }
+                string where=key();
+                int count=SaveAcrossPages(root,file,EditedText(),(rel,html)=>{
+                    if(!IsEditorPage(rel)||!Regex.IsMatch(html,@"<body\b",RegexOptions.IgnoreCase))return html;
+                    try { return SitePageField.SetSiteButton(html,where,button); } catch(InvalidOperationException) { return html; }
+                });
+                LoadFile(file.Substring(root.Length+1));
+                status.Text=(where=="header"?"Header":"Menu")+" button saved on "+count+" "+(count==1?"page":"pages")+". Publish your website to show it live.";
+                dialog.DialogResult=true;
+            }));
+            remove=makeButton("Remove from all pages",delegate {
+                string where=key();
+                int count=SaveAcrossPages(root,file,EditedText(),(rel,html)=>SitePageField.SetSiteButton(html,where,null));
+                LoadFile(file.Substring(root.Length+1));
+                status.Text=(where=="header"?"Header":"Menu")+" button removed from "+count+" pages.";
+                dialog.DialogResult=true;
+            });
+            actions.Children.Add(remove);
+            actions.Children.Add(makeButton("Cancel",dialog.Close));
+            foreach(Button action in actions.Children)action.Margin=new Thickness(0,0,6,0);
+            load();
             dialog.ShowDialog();
         }
 

@@ -21,6 +21,16 @@ namespace AgenticStudio {
         internal List<FooterColumn> Columns = new List<FooterColumn>();
     }
 
+    // A button added to every page: in the navigation menu (place "menu") or on the right of the site header (place "header").
+    public sealed class SiteButton {
+        public string text { get; set; }
+        public string link { get; set; }
+        public string color { get; set; }
+        public bool outline { get; set; }
+        public bool newTab { get; set; }
+        public bool sponsored { get; set; }
+    }
+
     public sealed class FooterNotice {
         public string badge { get; set; }
         public string notice { get; set; }
@@ -762,6 +772,54 @@ namespace AgenticStudio {
             return html.Insert(at,block.ToString());
         }
 
+        // ---- Site buttons: one managed button in the navigation menu and one in the header, the same on every page.
+        static string ButtonStart(string place){return "<!-- agentic:"+place+"-button:start -->";}
+        static string ButtonEnd(string place){return "<!-- agentic:"+place+"-button:end -->";}
+        internal static SiteButton ReadSiteButton(string html,string place) {
+            string block=ManagedBlock(html,ButtonStart(place),ButtonEnd(place));
+            if(block==null)return null;
+            var m=Regex.Match(block,@"data-agentic-button=""([^""]*)""");
+            try { return m.Success?new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<SiteButton>(WebUtility.HtmlDecode(m.Groups[1].Value)):null; } catch { return null; }
+        }
+        internal static string SiteButtonMarkup(SiteButton button,string place) {
+            if(button==null||String.IsNullOrWhiteSpace(button.text)||String.IsNullOrWhiteSpace(button.link))throw new InvalidOperationException("Enter the button text and where it goes.");
+            string color=IsMenuColor(button.color)?button.color.ToUpperInvariant():"#F3C34B";
+            string address=new SitePageField { Attribute="href", Quote='"', Label="Button link" }.Encode(button.link.Trim());
+            var rel=new List<string>();
+            if(button.newTab)rel.Add("noopener");
+            if(button.sponsored){rel.Add("sponsored");rel.Add("nofollow");}
+            string style="display:inline-block;padding:.5rem 1.1rem;border-radius:999px;font-weight:700;line-height:1.25;text-decoration:none;white-space:nowrap;"+
+                (place=="header"?"margin-left:.75rem;align-self:center;":"")+
+                (button.outline?"background:transparent;border:2px solid "+color+";color:"+color+";":"background:"+color+";border:2px solid "+color+";color:"+MenuInk(color)+";");
+            string json=WebUtility.HtmlEncode(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(button));
+            return "<a class=\"agentic-"+place+"-button\" href=\""+address+"\""+(button.newTab?" target=\"_blank\"":"")+(rel.Count>0?" rel=\""+String.Join(" ",rel)+"\"":"")+
+                " data-agentic-button=\""+json+"\" style=\""+style+"\">"+WebUtility.HtmlEncode(button.text.Trim())+"</a>";
+        }
+        internal static string SetSiteButton(string html,string place,SiteButton button) {
+            if(place!="menu"&&place!="header")throw new ArgumentException("place");
+            string previous=ManagedBlock(html,ButtonStart(place),ButtonEnd(place));
+            if(previous!=null)html=html.Replace(previous,"");
+            if(button==null)return html;
+            string link=SiteButtonMarkup(button,place);
+            var body=FindRegion(html,token=>Tag(token,"body"));
+            if(body==null)throw new InvalidOperationException("This page has no body for the button.");
+            var main=FindRegion(html,token=>Tag(token,"main"),body.Open.Index+body.Open.Length,body.Close.Index);
+            int limit=main==null?body.Close.Index:main.Open.Index;
+            var header=FindRegion(html,token=>Tag(token,"header"),body.Open.Index+body.Open.Length,limit);
+            Region nav=header==null?null:FindRegion(html,token=>Tag(token,"nav"),header.Open.Index+header.Open.Length,header.Close.Index);
+            if(nav==null)nav=FindRegion(html,token=>Tag(token,"nav"),body.Open.Index+body.Open.Length,limit);
+            if(place=="menu") {
+                if(nav==null)throw new InvalidOperationException("This page has no navigation menu.");
+                var list=FindRegion(html,token=>Tag(token,"ul")||Tag(token,"ol"),nav.Open.Index+nav.Open.Length,nav.Close.Index);
+                string item=list==null?link:"<li class=\"agentic-menu-button-item\" style=\"display:flex;align-items:center\">"+link+"</li>";
+                return html.Insert(list==null?nav.Close.Index:list.Close.Index,ButtonStart(place)+item+ButtonEnd(place));
+            }
+            // Header: after the navigation inside the header, so it sits on the right and stays visible on phones.
+            if(header==null&&nav==null)throw new InvalidOperationException("This page has no site header.");
+            int at=header!=null?(nav!=null&&nav.Close.Index<header.Close.Index?nav.Close.Index+nav.Close.Length:header.Close.Index):nav.Close.Index+nav.Close.Length;
+            return html.Insert(at,ButtonStart(place)+link+ButtonEnd(place));
+        }
+
         internal static string RemovePageImage(string html,int ordinal) {
             var fields=Read(html).Where(field=>field.Attribute=="src").ToList();
             if(ordinal<0||ordinal>=fields.Count)throw new InvalidOperationException("This image could not be identified.");
@@ -1207,8 +1265,21 @@ namespace AgenticStudio {
             if(verified==regions||verified.IndexOf("test_code-123456789",StringComparison.Ordinal)>=
                 verified.IndexOf("</head>",StringComparison.Ordinal)||AddGoogleVerification(verified,"test_code-123456789")!=verified)
                 throw new Exception("Google verification tag was not inserted into the head or was duplicated.");
+            const string buttonPage="<html><head></head><body><header><a class='brand' href='/'>B</a><nav><ul><li><a href='/'>Home</a></li></ul></nav></header><main><p>x</p></main></body></html>";
+            var signup=new SiteButton{text="Sign up",link="/signup/",color="#173D7A"};
+            string withButtons=SetSiteButton(SetSiteButton(buttonPage,"menu",signup),"header",new SiteButton{text="Play now",link="https://example.com/go",outline=true,newTab=true,sponsored=true});
+            int listEnd=withButtons.IndexOf("</ul>",StringComparison.Ordinal),navEnd=withButtons.IndexOf("</nav>",StringComparison.Ordinal);
+            if(withButtons.IndexOf(">Sign up</a></li>",StringComparison.Ordinal)<0||withButtons.IndexOf(">Sign up<",StringComparison.Ordinal)>listEnd||
+                withButtons.IndexOf(">Play now<",StringComparison.Ordinal)<navEnd||withButtons.IndexOf(">Play now<",StringComparison.Ordinal)>withButtons.IndexOf("</header>",StringComparison.Ordinal)||
+                !withButtons.Contains("rel=\"noopener sponsored nofollow\"")||!withButtons.Contains("target=\"_blank\"")||!withButtons.Contains("color:#FFFFFF")||
+                ReadSiteButton(withButtons,"menu").text!="Sign up"||!ReadSiteButton(withButtons,"header").outline)
+                throw new Exception("Menu or header buttons were not placed or read back correctly.");
+            string replaced=SetSiteButton(withButtons,"menu",new SiteButton{text="Join",link="/join/"});
+            if(replaced.Contains(">Sign up<")||!replaced.Contains(">Join<")||SetSiteButton(SetSiteButton(replaced,"menu",null),"header",null)!=buttonPage)
+                throw new Exception("Menu or header buttons were not replaced or removed cleanly.");
+            try { SetSiteButton(buttonPage,"menu",new SiteButton{text="Bad",link="javascript:alert(1)"}); throw new Exception("A button accepted an unsafe link."); } catch (InvalidOperationException) { }
             try { destination.Encode("javascript:alert(1)"); }
-            catch (InvalidOperationException) { return "PASS: friendly fields, page head, header banner, menu, footer layouts and maps, safe links, and markup preservation."; }
+            catch (InvalidOperationException) { return "PASS: friendly fields, page head, header banner, menu, menu and header buttons, footer layouts and maps, safe links, and markup preservation."; }
             throw new Exception("The friendly editor accepted an unsafe address.");
         }
     }

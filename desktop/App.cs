@@ -79,7 +79,7 @@ namespace AgenticStudio {
             var mapTitle = T("Office", 34, Ink);
             mapTitle.FontFamily = new FontFamily("Georgia");
             heading.Children.Add(mapTitle);
-            var mapHint = T("Your AI team at work. Click a person to see their task. Drag to rotate, right-drag to move, scroll to zoom.", 13, Muted);
+            var mapHint = T("Your AI team at work. Click a person to see their task. Drag to rotate, right-drag to move, scroll to zoom, or drag the Camera onto an agent or room.", 13, Muted);
             mapHint.Margin = new Thickness(0, 8, 0, 14);
             heading.Children.Add(mapHint);
             office = new OfficeScene();
@@ -159,6 +159,10 @@ namespace AgenticStudio {
             zoomLevel.VerticalAlignment = VerticalAlignment.Center;
             System.Windows.Automation.AutomationProperties.SetAutomationId(zoomLevel,"VillageZoomStatus");
             mapActions.Children.Add(zoomLevel);
+            var cameraLabel = T("", 13, Muted);
+            cameraLabel.VerticalAlignment = VerticalAlignment.Center; cameraLabel.Margin = new Thickness(10,0,0,0);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(cameraLabel,"OfficeCameraStatus");
+            mapActions.Children.Add(cameraLabel);
             villageSelection.Text="Showing all stages";
             villageSelection.Foreground=Gold;
             villageSelection.FontSize=13;
@@ -171,6 +175,7 @@ namespace AgenticStudio {
                 zoomLevel.Text = office.ZoomPercent.ToString("0") + "%";
                 zoomOut.IsEnabled = office.ZoomPercent > 60.5;
                 zoomIn.IsEnabled = office.ZoomPercent < 299.5;
+                cameraLabel.Text = office.CameraView == "" ? "" : "Camera: " + office.CameraView;
             };
             office.ViewChanged += updateZoom;
             updateZoom();

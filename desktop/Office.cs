@@ -29,7 +29,7 @@ namespace AgenticStudio {
         sealed class Person {
             public string Role, Name, JobTitle, Status = "idle", TaskTitle = "", TaskDescription = "", Group = "";
             public bool Active;
-            public double X, Z, Heading, Phase, Seed, Lift;
+            public double X, Z, Heading, Phase, Seed, Lift, RoamAt;
             public Spot Target, From, Workstation, Idle;
             public List<WayPoint> Path = new List<WayPoint>();
             public readonly Model3DGroup Root = new Model3DGroup();
@@ -90,6 +90,22 @@ namespace AgenticStudio {
         Vector3D pan = Home;
         Point downPoint, lastPoint; bool pressed, dragging, panning, firstUpdate = true;
         Person selected, following;
+        bool jobStarted;                                   // a step has run, so the whole team is at their desks
+        readonly Random roamer = new Random(11);
+        // Rooms the camera can be dropped into: name and floor rectangle (x, z, width, depth).
+        static readonly Tuple<string, Rect>[] Rooms = {
+            Tuple.Create("Executive office", new Rect(-16, -10, 6, 6)), Tuple.Create("Meeting room", new Rect(-10, -10, 6, 6)),
+            Tuple.Create("Kitchen", new Rect(-4, -10, 6, 6)), Tuple.Create("Game room", new Rect(2, -10, 6, 6)),
+            Tuple.Create("Server & publishing", new Rect(8, -10, 8, 6)), Tuple.Create("Reception", new Rect(-16, -2.5, 6, 6)),
+            Tuple.Create("Research lab", new Rect(-16, 3.5, 6, 6.5)), Tuple.Create("Lounge", new Rect(-10, -2.5, 10, 12.5)),
+            Tuple.Create("Workspace", new Rect(0, -2.5, 16, 12.5)), Tuple.Create("Research & SEO", new Rect(16, -10, 5, 6)),
+            Tuple.Create("Quality & Release", new Rect(21, -10, 5, 6)), Tuple.Create("Design & Development", new Rect(16, -2.5, 5, 12.5)),
+            Tuple.Create("Content", new Rect(21, -2.5, 5, 12.5)) };
+        public static IEnumerable<string> RoomNames { get { return Rooms.Select(r => r.Item1); } }
+        readonly Border cameraPin = new Border(), cameraGhost = new Border();
+        readonly TextBlock cameraGhostText = new TextBlock();
+        bool placingCamera; Point cameraDown;
+        public string CameraView { get; private set; }   // "Following Riley", "Meeting room", or "" for the normal view
         readonly Border card = new Border();
         readonly TextBlock cardName = new TextBlock(), cardRole = new TextBlock(), cardStatus = new TextBlock(), cardTask = new TextBlock(), cardDescription = new TextBlock();
         public bool MotionEnabled { get; private set; }
@@ -112,6 +128,7 @@ namespace AgenticStudio {
             var people3d = new ModelVisual3D { Content = crowd }; viewport.Children.Add(people3d);
             Children.Add(viewport); Children.Add(overlay);
             BuildCard(); Children.Add(card);
+            BuildCameraPin(); CameraView = "";
             BuildOffice();
             foreach (var pair in batches) {
                 pair.Value.Freeze();
@@ -122,7 +139,7 @@ namespace AgenticStudio {
             Loaded += delegate { UpdateCamera(); clock.Start(); last = clock.Elapsed.TotalSeconds; timer.Start(); };
             Unloaded += delegate { timer.Stop(); clock.Stop(); };
             timer.Tick += delegate { Tick(); };
-            LostMouseCapture += delegate { pressed = dragging = false; Cursor = null; };
+            LostMouseCapture += delegate { pressed = dragging = false; Cursor = null; EndCameraDrag(); };
             UpdateCamera();
         }
 
@@ -130,6 +147,7 @@ namespace AgenticStudio {
 
         // ---------- public API ----------
         public void Update(IList<OfficeTask> tasks) {
+            jobStarted = tasks.Any(t => t.Status == "running" || t.Status == "done" || t.Status == "failed");
             var roles = tasks.Count == 0 ? CoreTeam.ToList() : tasks.Select(t => t.Role).Where(r => !String.IsNullOrEmpty(r)).Distinct().ToList();
             foreach (var role in roles) if (!people.Any(p => p.Role == role)) Create(role);
             foreach (var person in people) {
@@ -182,12 +200,12 @@ namespace AgenticStudio {
         public static string JobTitleFor(string role) { var row = Roster.FirstOrDefault(r => r[0] == role); return row != null ? row[2] : "AI specialist"; }
         public static Color ColorFor(string role) { var row = Roster.FirstOrDefault(r => r[0] == role); return C(row != null ? row[3] : "#4f8fd6"); }
         public bool ShowAgentCard = true;
-        public void Follow(string role) { var p = people.FirstOrDefault(x => x.Active && x.Role == role); if (p == null) return; following = p; if (zoom < 1.6) SetZoom(1.6); }
+        public void Follow(string role) { var p = people.FirstOrDefault(x => x.Active && x.Role == role); if (p == null) return; following = p; CameraView = "Following " + p.Name; if (zoom < 1.6) SetZoom(1.6); else UpdateCamera(); }
         public static string NameFor(string role) { var row = Roster.FirstOrDefault(r => r[0] == role); return row != null ? row[1] : Friendly(role); }
         public void SetZoom(double value) { zoom = Math.Max(.6, Math.Min(3, value)); UpdateCamera(); }
         public void Rotate(double horizontal, double vertical) { yaw = (yaw + horizontal) % 360; pitch = Math.Max(22, Math.Min(85, pitch + vertical)); UpdateCamera(); }
         public void MoveView(double horizontal, double vertical) {
-            following = null;
+            following = null; CameraView = "";
             var f = camera.LookDirection; f.Normalize(); var r = Vector3D.CrossProduct(f, camera.UpDirection); r.Normalize();
             var forward = new Vector3D(f.X, 0, f.Z); if (forward.Length < .001) forward = new Vector3D(-Math.Sin(yaw * Math.PI / 180), 0, -Math.Cos(yaw * Math.PI / 180)); forward.Normalize();
             double scale = camera.Width / Math.Max(1, ActualWidth);
@@ -195,7 +213,7 @@ namespace AgenticStudio {
             pan = new Vector3D(Math.Max(-14, Math.Min(24, pan.X)), 0, Math.Max(-12, Math.Min(12, pan.Z)));
             UpdateCamera();
         }
-        public void ResetView() { yaw = 0; pitch = 54; zoom = 1; pan = Home; following = null; UpdateCamera(); }
+        public void ResetView() { yaw = 0; pitch = 54; zoom = 1; pan = Home; following = null; CameraView = ""; UpdateCamera(); }
         public void ToggleMotion() { MotionEnabled = !MotionEnabled; if (ViewChanged != null) ViewChanged(); }
 
         // ---------- people ----------
@@ -242,28 +260,46 @@ namespace AgenticStudio {
             if (DepartmentOf.TryGetValue(role ?? "", out department)) return "at their desk in the " + department + " office";
             return "at their desk in the workspace";
         }
+        // Before the work starts the team waits in the lounge. Once a step has started everyone goes to their desk:
+        // the agent on the current step types, the others sit ready. Finished agents take a break and wander around.
+        bool AtDesk(Person p) { return p.Status == "running" || p.Status == "failed" || (jobStarted && p.Status == "pending"); }
+        List<Spot> RoamSpots { get { return breakRoom.Concat(lounge).ToList(); } }
         void AssignSpots() {
             var active = people.Where(p => p.Active).ToList();
             var taken = new HashSet<Spot>();
-            Func<Person, List<Spot>> poolFor = p => p.Status == "done" ? breakRoom : lounge;
+            Func<Person, List<Spot>> poolFor = p => p.Status == "done" ? RoamSpots : lounge;
             // Keep people where they are when their spot still fits, so a status change moves only the people it affects.
             foreach (var p in active) {
-                if (p.Status == "running" || p.Status == "failed") { p.Idle = null; continue; }
+                if (AtDesk(p)) { p.Idle = null; continue; }
                 if (p.Idle != null && poolFor(p).Contains(p.Idle) && !taken.Contains(p.Idle)) taken.Add(p.Idle); else p.Idle = null;
             }
-            foreach (var p in active.Where(x => x.Status != "running" && x.Status != "failed" && x.Idle == null)) {
-                var choice = poolFor(p).FirstOrDefault(s => !taken.Contains(s)) ?? lounge.Concat(breakRoom).Concat(overflow).FirstOrDefault(s => !taken.Contains(s)) ?? overflow[0];
+            foreach (var p in active.Where(x => !AtDesk(x) && x.Idle == null)) {
+                var pool = p.Status == "done" ? breakRoom : lounge;
+                var choice = pool.FirstOrDefault(s => !taken.Contains(s)) ?? lounge.Concat(breakRoom).Concat(overflow).FirstOrDefault(s => !taken.Contains(s)) ?? overflow[0];
                 p.Idle = choice; taken.Add(choice);
+                p.RoamAt = time + 8 + roamer.NextDouble() * 10;
             }
             foreach (var p in active) {
-                var spot = p.Status == "running" ? p.Workstation : p.Status == "failed" ? p.Workstation.Alert : p.Idle;
+                var spot = p.Status == "failed" ? p.Workstation.Alert : AtDesk(p) ? p.Workstation : p.Idle;
                 SendTo(p, spot, firstUpdate || p.Target == null);
             }
         }
+        // A finished agent moves to another free break or lounge spot every so often.
+        void Roam(Person p) {
+            if (p.Status != "done" || p.Path.Count > 0 || time < p.RoamAt) return;
+            p.RoamAt = time + 12 + roamer.NextDouble() * 14;
+            var taken = new HashSet<Spot>(people.Where(x => x.Active && x != p).SelectMany(x => new[] { x.Target, x.Idle }).Where(x => x != null));
+            var free = RoamSpots.Where(x => !taken.Contains(x) && x != p.Target).ToList();
+            if (free.Count == 0) return;
+            var next = free[roamer.Next(free.Count)];
+            p.Idle = next; SendTo(p, next, false);
+        }
+        // Agents at their desk who are not on the current step sit ready instead of typing.
+        string PoseAt(Person p, Spot spot) { return spot == p.Workstation && p.Status != "running" && spot.Pose == "type" ? "sit" : spot.Pose; }
         void SendTo(Person p, Spot spot, bool instant) {
             if (p.Target == spot) return;
             var old = p.Target; p.Target = spot;
-            if (instant || old == null) { p.X = spot.X; p.Z = spot.Z; p.Heading = spot.Facing; p.Path.Clear(); p.From = spot; Apply(p, spot.Pose); return; }
+            if (instant || old == null) { p.X = spot.X; p.Z = spot.Z; p.Heading = spot.Facing; p.Path.Clear(); p.From = spot; Apply(p, PoseAt(p, spot)); return; }
             var path = new List<WayPoint>();
             int hall = p.Path.FindIndex(w => w.Hall);
             if (hall >= 0) path.AddRange(p.Path.Take(hall + 1));
@@ -293,7 +329,8 @@ namespace AgenticStudio {
                     Apply(p, "walk");
                 } else {
                     p.Heading = TurnToward(p.Heading, p.Target.Facing, 360 * dt);
-                    Apply(p, p.Target.Pose);
+                    Apply(p, PoseAt(p, p.Target));
+                    Roam(p);
                 }
             }
         }
@@ -395,15 +432,15 @@ namespace AgenticStudio {
             var previous = selected; selected = p;
             if (previous != null) RefreshTag(previous);
             if (p != null) RefreshTag(p);
-            if (p == null) following = null;
+            if (p == null && following != null) { following = null; CameraView = ""; }
             ShowCard();
             if (!quiet && AgentSelected != null) AgentSelected(p == null ? "" : p.Role);
         }
         void ShowCard() {
             if (selected == null || !ShowAgentCard) { card.Visibility = Visibility.Collapsed; return; }
             var p = selected;
-            cardName.Text = p.Name; cardRole.Text = p.JobTitle + "  Â·  " + p.Role;
-            cardStatus.Text = "â—  " + StatusText(p.Status); cardStatus.Foreground = new SolidColorBrush(StatusColor(p.Status));
+            cardName.Text = p.Name; cardRole.Text = p.JobTitle + "  ·  " + p.Role;
+            cardStatus.Text = "●  " + StatusText(p.Status); cardStatus.Foreground = new SolidColorBrush(StatusColor(p.Status));
             cardTask.Text = p.TaskTitle == "" ? "No task yet" : "Task: " + p.TaskTitle;
             cardDescription.Text = p.TaskDescription; cardDescription.Visibility = p.TaskDescription == "" ? Visibility.Collapsed : Visibility.Visible;
             card.Visibility = Visibility.Visible;
@@ -411,7 +448,7 @@ namespace AgenticStudio {
         void BuildCard() {
             var stack = new StackPanel();
             var head = new DockPanel();
-            var close = new Button { Content = "Ã—", FontSize = 15, Foreground = Brushes.White, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(6, 0, 6, 2), Cursor = Cursors.Hand, Template = PillTemplate() };
+            var close = new Button { Content = "×", FontSize = 15, Foreground = Brushes.White, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(6, 0, 6, 2), Cursor = Cursors.Hand, Template = PillTemplate() };
             System.Windows.Automation.AutomationProperties.SetName(close, "Close agent card");
             close.Click += delegate { Select(null, false); };
             DockPanel.SetDock(close, Dock.Right); head.Children.Add(close);
@@ -423,7 +460,7 @@ namespace AgenticStudio {
             cardDescription.FontSize = 11; cardDescription.Foreground = new SolidColorBrush(C("#d8ccb0")); cardDescription.TextWrapping = TextWrapping.Wrap; cardDescription.Margin = new Thickness(0, 4, 0, 0); stack.Children.Add(cardDescription);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
             var details = CardButton("See this step", delegate { if (selected != null && AgentDetails != null) AgentDetails(selected.Role); });
-            var follow = CardButton("Follow", delegate { if (selected != null) { following = selected; if (zoom < 1.6) SetZoom(1.6); } });
+            var follow = CardButton("Follow", delegate { if (selected != null) FocusAgent(selected); });
             actions.Children.Add(details); actions.Children.Add(follow); stack.Children.Add(actions);
             card.Child = stack; card.Width = 300; card.Padding = new Thickness(14, 10, 14, 12); card.Margin = new Thickness(12);
             card.Background = new SolidColorBrush(Color.FromArgb(235, 36, 33, 27)); card.BorderBrush = new SolidColorBrush(C("#d6ab62")); card.BorderThickness = new Thickness(1);
@@ -510,7 +547,8 @@ namespace AgenticStudio {
         }
         protected override void OnMouseDown(MouseButtonEventArgs e) {
             base.OnMouseDown(e);
-            if (FromButton(e.OriginalSource) || card.IsMouseOver) return;
+            if (FromButton(e.OriginalSource) || card.IsMouseOver || placingCamera) return;
+            if (cameraPin.IsMouseOver && e.ChangedButton == MouseButton.Left) { StartCameraDrag(e.GetPosition(this)); e.Handled = true; return; }
             Focus();
             if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2) { ResetView(); e.Handled = true; return; }
             pressed = true; dragging = false; panning = e.ChangedButton != MouseButton.Left || (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
@@ -519,6 +557,7 @@ namespace AgenticStudio {
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             var point = e.GetPosition(this);
+            if (placingCamera) { MoveCameraGhost(point); e.Handled = true; return; }
             if (!pressed) { Cursor = HitPerson(point) != null ? Cursors.Hand : null; return; }
             if (!dragging && (point - downPoint).Length < 4) return;
             dragging = true; Cursor = panning ? Cursors.SizeAll : Cursors.ScrollAll;
@@ -528,6 +567,12 @@ namespace AgenticStudio {
         }
         protected override void OnMouseUp(MouseButtonEventArgs e) {
             base.OnMouseUp(e);
+            if (placingCamera) {
+                var at = e.GetPosition(this); bool moved = (at - cameraDown).Length > 6;
+                EndCameraDrag();
+                if (moved) PlaceCamera(at); else ShowCameraMenu();
+                e.Handled = true; return;
+            }
             if (!pressed) return;
             bool click = !dragging && e.ChangedButton == MouseButton.Left;
             pressed = dragging = false; ReleaseMouseCapture(); Cursor = null;
@@ -550,6 +595,90 @@ namespace AgenticStudio {
                 default: return;
             }
             e.Handled = true;
+        }
+
+        // ---------- camera pin: drag it onto an agent or a room ----------
+        void BuildCameraPin() {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new TextBlock { Text = "\uE714", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 15, Foreground = new SolidColorBrush(C("#242820")), VerticalAlignment = VerticalAlignment.Center });
+            var words = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+            words.Children.Add(new TextBlock { Text = "Camera", FontWeight = FontWeights.SemiBold, FontSize = 12, Foreground = new SolidColorBrush(C("#242820")) });
+            words.Children.Add(new TextBlock { Text = "Drag onto an agent or room", FontSize = 10, Foreground = new SolidColorBrush(C("#4a4434")) });
+            row.Children.Add(words);
+            cameraPin.Child = row; cameraPin.Background = new SolidColorBrush(C("#f1c277")); cameraPin.CornerRadius = new CornerRadius(8);
+            cameraPin.Padding = new Thickness(10, 6, 12, 6); cameraPin.Margin = new Thickness(12);
+            cameraPin.HorizontalAlignment = HorizontalAlignment.Right; cameraPin.VerticalAlignment = VerticalAlignment.Top; cameraPin.Cursor = Cursors.SizeAll;
+            cameraPin.ToolTip = "Drag the camera onto an agent to follow them close up, or onto a room to look inside. Click for a list.";
+            System.Windows.Automation.AutomationProperties.SetName(cameraPin, "Camera");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(cameraPin, "OfficeCameraPin");
+            Children.Add(cameraPin);
+            cameraGhostText.FontSize = 11; cameraGhostText.FontWeight = FontWeights.SemiBold; cameraGhostText.Foreground = Brushes.White; cameraGhostText.Margin = new Thickness(6, 0, 0, 0);
+            var ghostRow = new StackPanel { Orientation = Orientation.Horizontal };
+            ghostRow.Children.Add(new TextBlock { Text = "\uE714", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 16, Foreground = new SolidColorBrush(C("#f1c277")) });
+            ghostRow.Children.Add(cameraGhostText);
+            cameraGhost.Child = ghostRow; cameraGhost.Background = new SolidColorBrush(Color.FromArgb(225, 36, 33, 27)); cameraGhost.BorderBrush = new SolidColorBrush(C("#d6ab62"));
+            cameraGhost.BorderThickness = new Thickness(1); cameraGhost.CornerRadius = new CornerRadius(6); cameraGhost.Padding = new Thickness(7, 4, 9, 4);
+            cameraGhost.IsHitTestVisible = false; cameraGhost.Visibility = Visibility.Collapsed;
+            overlay.Children.Add(cameraGhost); Panel.SetZIndex(cameraGhost, 20000);
+        }
+        void StartCameraDrag(Point at) { placingCamera = true; cameraDown = at; CaptureMouse(); Cursor = Cursors.None; MoveCameraGhost(at); }
+        void EndCameraDrag() {
+            if (!placingCamera) return;
+            placingCamera = false; cameraGhost.Visibility = Visibility.Collapsed; Cursor = null;
+            if (IsMouseCaptured) ReleaseMouseCapture();
+        }
+        void MoveCameraGhost(Point at) {
+            if ((at - cameraDown).Length <= 6) { cameraGhost.Visibility = Visibility.Collapsed; Cursor = Cursors.SizeAll; return; }
+            Cursor = Cursors.None;
+            cameraGhostText.Text = "Drop to view " + DescribeDrop(at);
+            cameraGhost.Visibility = Visibility.Visible;
+            Canvas.SetLeft(cameraGhost, at.X - 12); Canvas.SetTop(cameraGhost, at.Y - 14);
+        }
+        string DescribeDrop(Point at) {
+            var p = HitPerson(at); if (p != null) return p.Name;
+            var room = RoomAt(at); return room != null ? room.Item1 : "this spot";
+        }
+        Tuple<string, Rect> RoomAt(Point at) {
+            var g = GroundPoint(at); if (!g.HasValue) return null;
+            return Rooms.FirstOrDefault(r => r.Item2.Contains(g.Value));
+        }
+        // Where a screen point lands on the floor (y = 0), for the orthographic camera.
+        Point? GroundPoint(Point at) {
+            double w = ActualWidth, h = ActualHeight; if (w < 1 || h < 1) return null;
+            var f = camera.LookDirection; f.Normalize(); var r = Vector3D.CrossProduct(f, camera.UpDirection); r.Normalize(); var u = Vector3D.CrossProduct(r, f);
+            double scale = camera.Width / w;
+            var origin = camera.Position + r * ((at.X - w / 2) * scale) + u * ((h / 2 - at.Y) * scale);
+            if (Math.Abs(f.Y) < 1e-4) return null;
+            var hit = origin + f * (-origin.Y / f.Y);
+            return new Point(hit.X, hit.Z);
+        }
+        // Drop the camera: on an agent it follows them close up, on a room it frames the room, elsewhere it zooms in on that spot.
+        public string PlaceCamera(Point at) {
+            var p = HitPerson(at); if (p != null) { FocusAgent(p); return CameraView; }
+            var room = RoomAt(at); if (room != null) { FocusRoom(room.Item1); return CameraView; }
+            var g = GroundPoint(at); if (!g.HasValue) return CameraView;
+            following = null; pan = new Vector3D(Math.Max(-14, Math.Min(24, g.Value.X)), 0, Math.Max(-12, Math.Min(12, g.Value.Y)));
+            CameraView = "Close-up"; SetZoom(Math.Max(zoom, 2));
+            return CameraView;
+        }
+        void FocusAgent(Person p) { following = p; pitch = 36; CameraView = "Following " + p.Name; SetZoom(2.6); }
+        public void FocusRoom(string name) {
+            var room = Rooms.FirstOrDefault(r => r.Item1 == name); if (room == null) return;
+            var box = room.Item2; double aspect = ActualWidth > 1 && ActualHeight > 1 ? ActualWidth / ActualHeight : 1.5;
+            following = null; pitch = 52;
+            pan = new Vector3D(box.X + box.Width / 2, 0, box.Y + box.Height / 2);
+            CameraView = name;
+            SetZoom(Math.Max(45, 25 * aspect) / Math.Max(box.Width * 1.45, box.Height * 1.25 * aspect));
+        }
+        void ShowCameraMenu() {
+            var menu = new ContextMenu { PlacementTarget = cameraPin, Placement = PlacementMode.Bottom };
+            var roomsItem = new MenuItem { Header = "Look inside a room" };
+            foreach (var room in Rooms) { string name = room.Item1; var item = new MenuItem { Header = name }; item.Click += delegate { FocusRoom(name); }; roomsItem.Items.Add(item); }
+            var agentsItem = new MenuItem { Header = "Follow an agent" };
+            foreach (var p in people.Where(x => x.Active).OrderBy(x => x.Name)) { var who = p; var item = new MenuItem { Header = who.Name + "  ·  " + who.JobTitle }; item.Click += delegate { FocusAgent(who); }; agentsItem.Items.Add(item); }
+            var reset = new MenuItem { Header = "Back to the whole office" }; reset.Click += delegate { ResetView(); };
+            menu.Items.Add(roomsItem); menu.Items.Add(agentsItem); menu.Items.Add(new Separator()); menu.Items.Add(reset);
+            menu.IsOpen = true;
         }
 
         // ---------- geometry helpers ----------
@@ -958,16 +1087,22 @@ namespace AgenticStudio {
             if (planner.Workstation != scene.meeting[0] || planner.Target != planner.Workstation || Math.Abs(planner.X - planner.Workstation.X) > .01) throw new Exception("The planning agent is not planning in the meeting room.");
             if (!scene.departments["Content"].Contains(scene.people.First(p => p.Role == "content-agent").Workstation) || !scene.departments["Design & Development"].Contains(scene.people.First(p => p.Role == "development-agent").Workstation) ||
                 !scene.departments["Research & SEO"].Contains(scene.people.First(p => p.Role == "research-agent").Workstation) || !scene.departments["Quality & Release"].Contains(scene.people.First(p => p.Role == "qa-agent").Workstation)) throw new Exception("Agents do not work in their department offices.");
-            // A status change makes characters walk: research finishes, content starts.
+            // The task has started, so agents still waiting already sit at their own desk.
+            var writer = scene.people.First(p => p.Role == "content-agent");
+            scene.Step(.1);
+            if (writer.Target != writer.Workstation || Math.Abs(writer.X - writer.Workstation.X) > .01 || writer.CurrentPose != "sit") throw new Exception("A waiting agent is not sitting at their desk after the task started.");
+            if (scene.people.Where(p => p.Active && p.Status == "pending").Any(p => p.Target != p.Workstation)) throw new Exception("Not every waiting agent went to their desk.");
+            // A status change makes characters walk: planning finishes and leaves the meeting room, content starts.
             tasks[2].Status = "done"; tasks[3].Status = "running"; tasks[1].Status = "done";
             scene.Update(tasks);
-            var writer = scene.people.First(p => p.Role == "content-agent");
-            if (writer.Path.Count < 2) throw new Exception("The next agent did not get a walking route to their desk.");
-            double startX = writer.X, startZ = writer.Z; scene.Step(.5);
-            if (Math.Abs(writer.X - startX) + Math.Abs(writer.Z - startZ) < .2 || writer.CurrentPose != "walk") throw new Exception("The agent did not walk.");
+            if (planner.Path.Count < 2) throw new Exception("The finished agent did not get a walking route.");
+            double startX = planner.X, startZ = planner.Z; scene.Step(.5);
+            if (Math.Abs(planner.X - startX) + Math.Abs(planner.Z - startZ) < .2 || planner.CurrentPose != "walk") throw new Exception("The agent did not walk.");
             for (int i = 0; i < 1200; i++) scene.Step(1 / 30.0);
             if (writer.Path.Count != 0 || Math.Abs(writer.X - writer.Workstation.X) > .01 || writer.CurrentPose != "type" || writer.LeftThigh.Angle != -90) throw new Exception("The working agent did not sit and type at their desk.");
-            if (planner.Target == null || !scene.breakRoom.Contains(planner.Target) || planner.Path.Count != 0) throw new Exception("A finished agent did not go on a break.");
+            if (planner.Target == null || !scene.RoamSpots.Contains(planner.Target)) throw new Exception("A finished agent did not go on a break.");
+            var roamFrom = planner.Target; for (int i = 0; i < 1800 && planner.Target == roamFrom; i++) scene.Step(1 / 30.0);
+            if (planner.Target == roamFrom || !scene.RoamSpots.Contains(planner.Target)) throw new Exception("A finished agent did not walk around.");
             if (writer.Workstation.ScreenGlow.Color == Colors.Transparent) throw new Exception("The working agent's monitor did not turn on.");
             tasks[5].Status = "failed"; scene.Update(tasks); for (int i = 0; i < 1200; i++) scene.Step(1 / 30.0);
             var reviewer = scene.people.First(p => p.Role == "qa-agent");
@@ -981,9 +1116,23 @@ namespace AgenticStudio {
             scene.SetZoom(.01); if (Math.Abs(scene.ZoomPercent - 60) > .001) throw new Exception("Lower zoom limit failed.");
             scene.MoveView(400, 300); if ((scene.pan - Home).Length < 1) throw new Exception("Moving the view failed.");
             scene.ResetView(); if ((scene.pan - Home).Length > .001 || scene.ZoomPercent != 100) throw new Exception("Reset view failed.");
+            // Camera pin: dropping it on a room frames the room, dropping it on an agent follows them.
+            scene.FocusRoom("Meeting room");
+            if (scene.CameraView != "Meeting room" || Math.Abs(scene.pan.X + 7) > .01 || scene.ZoomPercent < 150) throw new Exception("Dropping the camera on a room did not frame it.");
+            scene.ResetView(); scene.UpdateLayout();
+            var roomPoint = scene.Project(new Point3D(-1, 0, -7));
+            if (scene.PlaceCamera(roomPoint) != "Kitchen") throw new Exception("Dropping the camera on the floor did not find the room under it.");
+            scene.ResetView(); scene.UpdateLayout();
+            var agentPoint = scene.Project(new Point3D(writer.X, .9 + writer.Lift, writer.Z));
+            if (scene.PlaceCamera(agentPoint) != "Following " + writer.Name || scene.following != writer) throw new Exception("Dropping the camera on an agent did not follow them.");
+            scene.ResetView(); if (scene.CameraView != "" || scene.following != null) throw new Exception("Reset view did not clear the camera.");
+            // Before any step has started the team waits in the lounge.
+            var fresh = roles.Select(r => new OfficeTask { Role = r, Status = "pending", Title = "Step", Group = "work" }).ToList();
+            scene.Update(fresh);
+            if (scene.people.Where(p => p.Active).Any(p => !scene.lounge.Contains(p.Target))) throw new Exception("Agents left the lounge before the task started.");
             scene.Update(new List<OfficeTask>());
             if (scene.people.Count(p => p.Active) != CoreTeam.Length || scene.people.Where(p => p.Active).Any(p => p.Status != "idle")) throw new Exception("The idle team was not shown without a task.");
-            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; named agents walk to their workstation and type, rest when done, wave when they need input; monitors light up; selection card, camera follow tags, zoom limits, pan and reset. No job files were changed.";
+            return "PASS: 3D office with 4 department offices (" + scene.departments.Values.Sum(d => d.Count) + " desks), planning in the meeting room, " + scene.lounge.Count + " lounge, " + scene.breakRoom.Count + " break and " + scene.desks.Count + " desk spots; once the task starts every agent sits at their desk, the current one types, finished agents wander the break rooms, wave when they need input; monitors light up; selection card, camera pin onto rooms and agents, tags follow the camera, zoom limits, pan and reset. No job files were changed.";
         }
     }
 }
